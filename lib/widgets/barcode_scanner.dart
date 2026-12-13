@@ -228,9 +228,11 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final route = ModalRoute.of(context);
     final routeCurrent = route?.isCurrent ?? true;
+    // Flutter 3.29 predates TickerMode.valuesOf.
+    // ignore: deprecated_member_use
+    final tickersEnabled = TickerMode.of(context);
     final active =
-        TickerMode.valuesOf(context).enabled &&
-        !const {AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.detached}.contains(lifecycle);
+        tickersEnabled && !const {AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.detached}.contains(lifecycle);
     final routeChanged = _controller.setForeground(routeCurrent);
     if (_active == active && !routeChanged && !configurationChanged) return;
     _active = active;

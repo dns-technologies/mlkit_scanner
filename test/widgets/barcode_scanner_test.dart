@@ -11,9 +11,7 @@ import 'package:mlkit_scanner/widgets/camera_preview.dart';
 import 'package:mlkit_scanner/widgets/scanner_overlay.dart';
 import '../support/runtime_harness.dart';
 
-void main() => group('$BarcodeScanner', _scannerTests);
-
-void _scannerTests() {
+void main() => group('$BarcodeScanner', () {
   final blackPlaceholder = find.byWidgetPredicate((widget) => widget is ColoredBox && widget.color == Colors.black);
   group('lifecycle', () {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -1770,4 +1768,4 @@ void _scannerTests() {
       await close(tester);
     });
   });
-}
+});

@@ -1,5 +1,5 @@
 name: mlkit_scanner
-description: A Flutter plugin to detect barcodes, text, faces, and objects using Google MLKit API for iOS and Android
+description: A Flutter plugin for real-time barcode scanning with Google ML Kit on Android and iOS.
 version: 0.7.0
 homepage: https://www.dns-tech.ru/
 repository: https://github.com/dns-technologies/mlkit_scanner
@@ -12,6 +12,7 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_plugin_android_lifecycle: ^2.0.20
+  meta: ^1.16.0
 
 dev_dependencies:
   flutter_test:

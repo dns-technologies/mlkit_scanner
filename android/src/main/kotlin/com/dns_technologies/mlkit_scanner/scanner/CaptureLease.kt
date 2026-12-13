@@ -1,7 +1,7 @@
 package com.dns_technologies.mlkit_scanner.scanner
 
 import com.dns_technologies.mlkit_scanner.PluginError
-import com.dns_technologies.mlkit_scanner.fail
+import com.dns_technologies.mlkit_scanner.PluginError.Companion.fail
 import io.flutter.plugin.common.MethodChannel.Result
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope

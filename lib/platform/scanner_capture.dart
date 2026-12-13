@@ -28,7 +28,7 @@ class ScannerCaptureSession {
   /// Last acknowledged camera settings, independent of recognition updates.
   ScannerConfiguration? _appliedCamera;
 
-  /// Acknowledged recognition cooldown in milliseconds, or null when no native scan needs stopping.
+  /// Cooldown for the last started scan, cleared when cancellation is requested.
   int? _scanDelay;
 
   /// Last viewport size acknowledged by the native camera.
@@ -37,7 +37,7 @@ class ScannerCaptureSession {
   /// Completion shared by settings and focus requests currently being applied.
   Future<void>? _draining;
 
-  /// Whether a change arrived since the last check of the requested settings.
+  /// Whether another pass is needed even if the current operation fails.
   bool _reconcileRequested = false;
 
   /// Focus mode requested by the latest pending gesture, or null when no gesture is waiting.
@@ -51,18 +51,18 @@ class ScannerCaptureSession {
 
   /// Delivers results only to the view and subscription that requested them.
   void deliverScan(ScannerEvent<Barcode> event) {
-    if (_owns(event) && consumer.isScanning && _subscriptionId != null && event.subscriptionId == _subscriptionId) {
+    if (owns(event) && consumer.isScanning && _subscriptionId != null && event.subscriptionId == _subscriptionId) {
       consumer.addScanResult(event.value);
     }
   }
 
   /// Delivers torch changes for this capture even while recognition is paused.
   void deliverTorch(ScannerEvent<bool> event) {
-    if (_owns(event)) consumer.addTorchState(event.value);
+    if (owns(event)) consumer.addTorchState(event.value);
   }
 
   /// Whether the event belongs to this active capture and its view.
-  bool _owns(ScannerEvent event) => active && event.viewId == consumer.id && _captureId != null && event.captureId == _captureId;
+  bool owns(ScannerEvent event) => active && event.viewId == consumer.id && _captureId != null && event.captureId == _captureId;
 
   /// Starts the session after preparation. Revoking ownership ends the wait immediately.
   Future<void> start(Future<void> preparation) => Future.any([_start(preparation), _closed.future]);
@@ -106,8 +106,8 @@ class ScannerCaptureSession {
   /// Activates the requested camera with its viewport, controls and recognition settings.
   Future<void> _activate(ScannerConfiguration desired) async {
     final geometry = consumer.geometry;
-    final id = _captureId ??= newScannerId();
-    final subscription = _subscriptionId = desired.recognitionEnabled ? newScannerId() : null;
+    final id = _captureId ??= MlKitChannel.newId();
+    final subscription = _subscriptionId = desired.recognitionEnabled ? MlKitChannel.newId() : null;
     await channel.capture(viewId: consumer.id, captureId: id, configuration: desired, geometry: geometry, subscriptionId: subscription);
     _appliedCamera = desired;
     _appliedGeometry = geometry;
@@ -143,6 +143,8 @@ class ScannerCaptureSession {
     // Stop an existing subscription even if the camera rejected a control.
     if (!consumer.isScanning && _scanDelay != null) {
       _scanDelay = null;
+      // Even if cancellation fails, apply independent settings without retrying the same stop.
+      _reconcileRequested = true;
       await channel.cancelScan(captureId: _captureId!);
       return true;
     }
@@ -205,7 +207,7 @@ class ScannerCaptureSession {
       );
       _appliedCamera = desired;
     } else if (desired.recognitionEnabled && _subscriptionId == null) {
-      final subscription = _subscriptionId = newScannerId();
+      final subscription = _subscriptionId = MlKitChannel.newId();
       await channel.startScan(desired.scanDelay, captureId: id, subscriptionId: subscription);
       _scanDelay = desired.scanDelay;
     } else if (desired.recognitionEnabled && _scanDelay != desired.scanDelay) {

@@ -1,6 +1,6 @@
 package com.dns_technologies.mlkit_scanner.scanner.models
 
-import com.dns_technologies.mlkit_scanner.utils.optionalFiniteDouble
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.optionalFiniteDouble
 
 /**
  * Defines the recognized area inside the scanner camera preview.

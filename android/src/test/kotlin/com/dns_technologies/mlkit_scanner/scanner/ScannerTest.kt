@@ -1,5 +1,7 @@
 package com.dns_technologies.mlkit_scanner.scanner
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.captureForTest
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.scannerForTest
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -954,6 +956,135 @@ internal class ScannerTest {
                 f.availability(CameraAvailability.Closed())
                 f.drain()
                 assertTrue(f.results.isEmpty())
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `reopening restores the latest controls before resuming analysis`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                f.scanner.setZoomRatio(2F)
+                f.scanner.setTorch(true)
+                f.scanner.startScan(0)
+                f.availability(CameraAvailability.Closed())
+                f.cameraTorch = false
+                val zoom = CompletableDeferred<Unit>()
+                f.zoom += zoom
+                clearInvocations(f.camera)
+
+                f.open()
+                f.emitFrame()
+                f.drain()
+                assertTrue(f.results.isEmpty())
+                verify(f.camera).setZoomRatio(2F)
+                zoom.complete(Unit)
+                verify(f.camera).resetFocus()
+                verify(f.camera).setTorch(true)
+                assertTrue(f.cameraTorch)
+                f.emitFrame()
+                f.drain()
+                assertEquals(listOf(42 to BARCODE), f.results)
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `a rejected zoom does not erase the last confirmed settings on reopen`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                f.scanner.setZoomRatio(2F)
+                f.scanner.startScan(0)
+                f.zoom += CompletableDeferred<Unit>().apply { completeExceptionally(IllegalStateException("zoom")) }
+                assertTrue(runCatching { f.scanner.setZoomRatio(3F) }.exceptionOrNull() is PluginError.CameraError)
+                f.availability(CameraAvailability.Closed())
+                clearInvocations(f.camera)
+
+                f.open()
+                verify(f.camera).setZoomRatio(2F)
+                f.emitFrame()
+                f.drain()
+                assertEquals(listOf(42 to BARCODE), f.results)
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `a second interruption retains the settings until restoration succeeds`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                f.scanner.setTorch(true)
+                f.scanner.startScan(0)
+                f.availability(CameraAvailability.Closed())
+                f.cameraTorch = false
+                val zoom = CompletableDeferred<Unit>()
+                f.zoom += zoom
+                f.open()
+                f.availability(CameraAvailability.Closed())
+                assertTrue(zoom.isCancelled)
+
+                f.open()
+                assertTrue(f.cameraTorch)
+                f.emitFrame()
+                f.drain()
+                assertEquals(listOf(42 to BARCODE), f.results)
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `failed restoration releases the device without admitting frames`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                f.scanner.startScan(0)
+                f.availability(CameraAvailability.Closed())
+                f.zoom += CompletableDeferred<Unit>().apply { completeExceptionally(IllegalStateException("zoom")) }
+
+                f.open()
+                assertTrue(f.scanner.isDisposed)
+                assertTrue(f.released.single() is PluginError.CameraError)
+                f.emitFrame()
+                f.drain()
+                assertTrue(f.results.isEmpty())
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `a control change during restoration follows the restored snapshot`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                f.scanner.setTorch(true)
+                f.availability(CameraAvailability.Closed())
+                f.cameraTorch = false
+                val zoom = CompletableDeferred<Unit>()
+                f.zoom += zoom
+                f.open()
+                val update = f.calls.async { f.scanner.setZoomRatio(3F) }
+                assertFalse(update.isCompleted)
+                zoom.complete(Unit)
+                update.await()
+                assertTrue(f.cameraTorch)
+                verify(f.camera).setZoomRatio(3F)
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `releasing a capture cancels restoration without reviving its scan`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                f.scanner.startScan(0)
+                f.availability(CameraAvailability.Closed())
+                val zoom = CompletableDeferred<Unit>()
+                f.zoom += zoom
+                f.open()
+                f.scanner.releaseCapture()
+                assertTrue(zoom.isCancelled)
+                f.emitFrame()
+                f.drain()
+                assertTrue(f.results.isEmpty())
+                assertFalse(f.scanner.isDisposed)
             } finally { f.close() }
         }
 

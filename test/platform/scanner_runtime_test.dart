@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
@@ -10,9 +11,7 @@ import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 import 'package:mlkit_scanner/utils/mlkit_utils.dart';
 import '../support/runtime_harness.dart';
 
-void main() => group('$ScannerRuntime', _runtimeTests);
-
-void _runtimeTests() {
+void main() => group('$ScannerRuntime', () {
   group('configuration', () {
     TestWidgetsFlutterBinding.ensureInitialized();
     late RuntimeHarness h;
@@ -218,7 +217,7 @@ void _runtimeTests() {
       await a.configure(zoomRatio: 2, torchEnabled: true);
       ack.completeError(PlatformException(code: 'zoom-failed'));
       await RuntimeHarness.flush();
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<UnknownScannerException>());
       h.handler = null;
       await a.configure(zoomRatio: 4);
       await RuntimeHarness.flush();
@@ -249,7 +248,7 @@ void _runtimeTests() {
       await controller.focus(locked: false);
       await controller.configure(zoomRatio: 20);
       await RuntimeHarness.flush();
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<ZoomUnavailableException>());
       expect(h.methods, isNot(contains('capture')));
       expect(h.methods.where((method) => method == 'updateCameraSettings'), hasLength(1));
 
@@ -272,13 +271,40 @@ void _runtimeTests() {
       await RuntimeHarness.flush();
       await controller.focus(locked: true);
       expect(h.methods.where((method) => method == 'capture'), hasLength(1));
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<CameraException>());
 
       await controller.release();
       await controller.capture();
       expect(controller.captureState.value, ScannerCaptureState.ready);
       expect(h.methods.where((method) => method == 'capture'), hasLength(2));
       expect(h.calls.last.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
+    });
+
+    test('failed scan cancellation still applies zoom and blocks the old subscription', () async {
+      final scans = <Barcode>[];
+      final controller = h.controller(scanning: true, onScan: scans.add);
+      await controller.capture();
+      final capture = h.leases[controller.id]!;
+      final oldSubscription = h.scans[capture];
+      h.calls.clear();
+      h.handler = (call) async {
+        if (call.method == 'cancelScan') throw PlatformException(code: '9', message: 'cancel failed');
+        return null;
+      };
+
+      await controller.configure(scanEnabled: false, zoomRatio: 2);
+      await RuntimeHarness.flush();
+      expect(h.methods, ['cancelScan', 'updateCameraSettings']);
+      expect(h.calls.last.arguments, {'captureId': capture, 'zoomRatio': 2.0});
+      expect(h.takeError().exception, isA<PlatformException>().having((e) => e.message, 'message', 'cancel failed'));
+
+      await controller.configure(scanEnabled: true);
+      await RuntimeHarness.flush();
+      await h.event(controller.id, 'stale', subscriptionId: oldSubscription);
+      await h.event(controller.id, 'current');
+      expect(scans.single.rawValue, 'current');
+      expect(h.methods, ['cancelScan', 'updateCameraSettings', 'startScan']);
+      expect(h.errors, isEmpty);
     });
 
     test('a rejected zoom does not prevent recognition from stopping behind a popup', () async {
@@ -294,7 +320,7 @@ void _runtimeTests() {
       controller.setForeground(false);
       await RuntimeHarness.flush();
       expect(h.methods, ['cancelScan']);
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<ZoomUnavailableException>());
     });
 
     test('a correction made during startup survives the previous native rejection', () async {
@@ -311,7 +337,7 @@ void _runtimeTests() {
       pending.completeError(PlatformException(code: '6'));
       await capture;
       expect(controller.captureState.value, ScannerCaptureState.ready);
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<ZoomUnavailableException>());
       expect(h.calls.last.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
     });
 
@@ -335,7 +361,7 @@ void _runtimeTests() {
       pending.completeError(PlatformException(code: 'zoom-failed'));
       await RuntimeHarness.flush();
 
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<UnknownScannerException>());
       expect(h.methods, ['updateCameraSettings', 'capture']);
       expect(h.calls.last.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
     });
@@ -434,7 +460,7 @@ void _runtimeTests() {
 
       expect(completed, isTrue);
       expect(h.methods, ['updateCameraSettings', 'capture', 'focus']);
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<UnknownScannerException>());
     });
 
     test('a failed configuration is retried only after settings change', () async {
@@ -461,7 +487,7 @@ void _runtimeTests() {
       pending.complete();
       await RuntimeHarness.flush();
 
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<UnknownScannerException>());
       expect(h.methods, ['updateCameraSettings', 'updateCameraSettings']);
     });
 
@@ -487,7 +513,7 @@ void _runtimeTests() {
       frame.complete();
       await RuntimeHarness.flush();
 
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<UnknownScannerException>());
       expect(h.methods, ['updateCameraSettings']);
       expect(h.calls.single.arguments, containsPair('zoomRatio', 3.0));
     });
@@ -631,7 +657,7 @@ void _runtimeTests() {
 
       await a.configure(scanEnabled: true);
       await RuntimeHarness.flush();
-      expect(h.errors, hasLength(1));
+      expect(h.takeError().exception, isA<UnknownScannerException>());
       await h.event(a.id, 'rejected');
       expect(scans, isEmpty);
 
@@ -709,7 +735,7 @@ void _runtimeTests() {
 
       await incoming.capture();
 
-      expect(h.errors.single.exception, isArgumentError);
+      expect(h.takeError().exception, isArgumentError);
       expect(current.isCurrent, isTrue);
       expect(incoming.captureState.value, ScannerCaptureState.initial);
       expect(h.calls, isEmpty);
@@ -1719,6 +1745,57 @@ void _runtimeTests() {
     setUp(() => h = RuntimeHarness());
     tearDown(() => h.dispose());
 
+    test('a failed camera recovery releases only its own capture and reports the error once', () async {
+      final controller = h.controller();
+      await controller.capture();
+      final failure = MethodCall('onCaptureError', {
+        'viewId': controller.id,
+        'captureId': h.leases[controller.id],
+        'error': {'code': '9', 'message': 'restore failed', 'stacktrace': 'camera stack'},
+      });
+
+      await h.send(failure);
+      await RuntimeHarness.flush();
+
+      expect(controller.captureState.value, ScannerCaptureState.released);
+      final error = h.takeError().exception as CameraException;
+      expect(error.message, 'restore failed');
+      expect(error.stacktrace, 'camera stack');
+      await controller.capture();
+      await h.send(failure);
+      await RuntimeHarness.flush();
+      expect(controller.captureState.value, ScannerCaptureState.ready);
+      expect(h.methods.where((method) => method == 'release'), hasLength(1));
+    });
+
+    for (final releaseFails in [false, true]) {
+      test('a retry on the same controller suppresses the failure of a capture still releasing (releaseFails=$releaseFails)', () async {
+        final controller = h.controller();
+        final releasing = Completer<void>();
+        final released = Completer<void>();
+        h.handler = (call) async {
+          if (call.method == 'capture' && !releasing.isCompleted) throw PlatformException(code: '2');
+          if (call.method == 'release' && !releasing.isCompleted) {
+            releasing.complete();
+            await released.future;
+            if (releaseFails) throw PlatformException(code: '8');
+          }
+          return null;
+        };
+
+        final first = controller.capture();
+        await releasing.future;
+        await controller.configure(zoomRatio: 2);
+        await controller.capture();
+        expect(controller.captureState.value, ScannerCaptureState.ready);
+        released.complete();
+        await first;
+
+        expect(h.errors, isEmpty);
+        expect(controller.isCurrent, isTrue);
+      });
+    }
+
     for (final replace in [false, true]) {
       test('late startup settings cannot restore a revoked capture (replace=$replace)', () async {
         final first = h.controller();
@@ -1800,4 +1877,4 @@ void _runtimeTests() {
       }
     }
   });
-}
+});

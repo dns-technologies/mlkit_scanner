@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:math';
 
 import 'package:flutter/services.dart';
@@ -10,13 +11,7 @@ import '../models/crop_rect.dart';
 import '../models/ios_camera.dart';
 import 'scanner_preview.dart';
 
-/// Entropy source for capture and subscription identifiers across app restarts.
-final _random = Random.secure();
-
-/// Creates an identifier for one capture or subscription lifetime.
-String newScannerId() => List.generate(4, (_) => _random.nextInt(0x100000000).toRadixString(16).padLeft(8, '0')).join();
-
-/// Barcode or torch event with the identity of the originating capture.
+/// Native event with the identity of the originating capture.
 typedef ScannerEvent<T> =
     ({
       /// Logical consumer identifier associated with the native operation.
@@ -25,10 +20,10 @@ typedef ScannerEvent<T> =
       /// Capture identifier, absent when the native event has no owner.
       String? captureId,
 
-      /// Recognition subscription identifier, absent for torch events.
+      /// Recognition subscription identifier, present only for scan results.
       String? subscriptionId,
 
-      /// Decoded barcode or torch value.
+      /// Decoded payload for this capture.
       T value,
     });
 
@@ -60,12 +55,27 @@ final class MlKitChannel {
       } else if (call.method == 'changeTorchStateMethod') {
         final event = _decodeClientEvent(call.arguments, 'value', (value) => value as bool);
         if (event != null) _torchToggleStreamController.add(event);
+      } else if (call.method == 'onCaptureError') {
+        final event = _decodeClientEvent(call.arguments, 'error', (value) {
+          final error = value as Map;
+          return ScannerException.fromPlatformException(
+            PlatformException(
+              code: error['code'] as String,
+              message: error['message'] as String?,
+              stacktrace: error['stacktrace'] as String?,
+            ),
+          );
+        });
+        if (event != null) _captureErrors.add(event);
       }
     });
   }
 
   /// Shared channel instance responsible for native event delivery.
   static MlKitChannel? _instance;
+
+  /// Entropy source for capture and subscription identifiers across app restarts.
+  static final _random = Random.secure();
 
   /// Transport for scanner commands and metadata. Video frames stay on the device.
   final MethodChannel _channel = const MethodChannel('mlkit_channel');
@@ -75,6 +85,9 @@ final class MlKitChannel {
 
   /// Broadcast source for iOS torch changes tagged with the originating capture.
   final StreamController<ScannerEvent<bool>> _torchToggleStreamController = StreamController<ScannerEvent<bool>>.broadcast();
+
+  /// Terminal failures after the native capture command has already completed.
+  final _captureErrors = StreamController<ScannerEvent<ScannerException>>.broadcast();
 
   /// Synchronous preview metadata notifications.
   final _previews = StreamController<PreviewEvent>.broadcast(sync: true);
@@ -93,6 +106,17 @@ final class MlKitChannel {
 
   /// All iOS torch changes, tagged with the native source view.
   Stream<ScannerEvent<bool>> get torchToggleStream => _torchToggleStreamController.stream;
+
+  /// Asynchronous camera failures tagged with the originating capture.
+  Stream<ScannerEvent<ScannerException>> get captureErrors => _captureErrors.stream;
+
+  /// Creates an identifier for one capture or subscription lifetime.
+  static String newId() => List.generate(4, (_) => _random.nextInt(0x100000000).toRadixString(16).padLeft(8, '0')).join();
+
+  /// Records failed native cleanup while preserving the original scanner error for the caller.
+  static void logCleanupError(Object error, StackTrace stack) {
+    developer.log('Scanner cleanup failed', name: 'mlkit_scanner', error: error, stackTrace: stack);
+  }
 
   /// Forwards one native update to every still-subscribed Dart consumer.
   void _publishPreview(Object? arguments) {
@@ -189,7 +213,7 @@ final class MlKitChannel {
   /// Subscribes to shared preview changes and returns the initial snapshot.
   /// Updates can arrive before completion. Reusing an active subscription ID throws [StateError].
   Future<PreviewEvent> subscribePreview({String? subscriptionId}) async {
-    final id = subscriptionId ?? newScannerId();
+    final id = subscriptionId ?? newId();
     if (!_previewIds.add(id)) throw StateError('Duplicate preview subscription');
     final source = _previewSource ??= id;
     try {
@@ -197,7 +221,7 @@ final class MlKitChannel {
       if (reply == null) throw const FormatException('Missing preview snapshot');
       return (subscriptionId: id, description: _decodePreview(reply));
     } catch (_) {
-      await unsubscribePreview(id);
+      await unsubscribePreview(id).catchError(logCleanupError);
       rethrow;
     }
   }

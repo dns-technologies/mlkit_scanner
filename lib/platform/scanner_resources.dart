@@ -86,7 +86,7 @@ class _PreviewSubscription {
   final ValueNotifier<ScannerPreviewDescription?> _preview;
 
   /// Subscription ID shared by the initial snapshot and subsequent preview events.
-  final _id = newScannerId();
+  final _id = MlKitChannel.newId();
 
   /// Shared completion of the initial preview request.
   Future<void>? _opening;

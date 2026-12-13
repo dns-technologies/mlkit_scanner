@@ -18,7 +18,7 @@ The source filename determines the test filename, even when the primary class
 has a different name. Mirror the source directory structure where practical.
 
 Keep tests for every entity declared in that source file in this same test file:
-classes, enums, extensions and top-level functions. For example, tests for
+classes, enums, objects and extensions. For example, tests for
 `Scanner` and `ScanResultSubscription`, both declared in `Scanner.kt`, belong in
 `ScannerTest.kt`. Do not create separate race, lifecycle or helper-entity test
 files for the same source file.
@@ -34,7 +34,8 @@ behavior it verifies, not to every type mentioned by its setup.
 
 Shared fixtures and test data builders are support files, not extra test suites.
 Keep them in the existing support locations and do not put independent tests in
-them to bypass the one-file rule.
+them to bypass the one-file rule. Put reusable helpers on the fixture or
+test class that owns them. Follow the [method placement rules](code-style-guidelines.md#responsibilities-and-state).
 
 ## One outer group per test file
 
@@ -79,7 +80,7 @@ write the type name in that identifier rather than inventing a string-based
 grouping API or changing frameworks. String interpolation existing in a language
 does not imply that its test runner accepts dynamic suite names.
 
-For source files containing only extensions or top-level functions, use the
+For source files containing only extensions, use the
 extension name or source-file stem when there is no suitable referencable type.
 The test filename still follows the source filename.
 

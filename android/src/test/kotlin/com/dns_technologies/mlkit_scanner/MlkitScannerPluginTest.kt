@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner
 
+import com.dns_technologies.mlkit_scanner.ErrorAssertions.verifyError
 import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
@@ -11,6 +12,7 @@ import android.content.pm.PackageManager
 import android.util.Size
 import com.dns_technologies.mlkit_scanner.permissions.PermissionGateway
 import com.dns_technologies.mlkit_scanner.scanner.CaptureLease
+import com.dns_technologies.mlkit_scanner.scanner.Scanner
 import com.dns_technologies.mlkit_scanner.scanner.ScannerConfiguration
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewState
@@ -566,6 +568,25 @@ internal class MlkitScannerPluginTest {
 
             assertEquals(Size(1, 1), lease.consumer.size)
             verifyNoInteractions(f.scanner)
+        }
+
+        @Test fun `terminal failure after startup is reported once to the configured owner`() {
+            val f = TexturePluginFixture()
+            val channel = mock(MethodChannel::class.java)
+            f.set("channel", channel)
+            val id = f.open(42)
+            val failure = PluginError.CameraError("restore failed")
+            val release = f.plugin.javaClass.getDeclaredMethod("onScannerReleased", Scanner::class.java, Throwable::class.java)
+                .apply { isAccessible = true }
+
+            release.invoke(f.plugin, f.scanner, failure)
+            release.invoke(f.plugin, f.scanner, failure)
+
+            verify(channel).invokeMethod("onCaptureError", mapOf(
+                "viewId" to 42, "captureId" to id,
+                "error" to mapOf("code" to "9", "message" to "restore failed", "stacktrace" to failure.stackTraceToString()),
+            ))
+            verifyNoMoreInteractions(channel)
         }
 
         @Test fun `preview registration and subscriptions preserve the complete channel snapshot`() {

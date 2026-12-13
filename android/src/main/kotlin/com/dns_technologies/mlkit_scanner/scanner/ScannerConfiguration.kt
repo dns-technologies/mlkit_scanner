@@ -1,10 +1,10 @@
 package com.dns_technologies.mlkit_scanner.scanner
 
 import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
-import com.dns_technologies.mlkit_scanner.utils.optionalMap
-import com.dns_technologies.mlkit_scanner.utils.requireBoolean
-import com.dns_technologies.mlkit_scanner.utils.requireFiniteFloat
-import com.dns_technologies.mlkit_scanner.utils.requireMap
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.optionalMap
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireBoolean
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireFiniteFloat
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireMap
 
 /** Camera settings to apply when activating a capture. */
 internal data class ScannerConfiguration(

@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner.scanner.components.camera.x
 
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.x.XCameraFixture.Companion.withCameraFixture
 import android.graphics.Rect as AndroidRect
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
@@ -31,7 +32,7 @@ import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraFrame
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewState
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Rect
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
-import com.dns_technologies.mlkit_scanner.scanner.scannerForTest
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.scannerForTest
 import com.google.common.util.concurrent.ListenableFuture
 import io.flutter.view.TextureRegistry
 import java.util.concurrent.CancellationException

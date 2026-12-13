@@ -11,21 +11,25 @@ import kotlinx.coroutines.runBlocking
 import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.mock
 
-/** Real scanner with a ready preview and synchronous main dispatcher for frame/lifetime tests. */
-internal fun scannerForTest(
-    camera: Camera,
-    analyzer: ImageBarcodeAnalyzer,
-    view: ScannerConsumer = mock(ScannerConsumer::class.java),
-): Scanner {
-    doReturn(42).`when`(view).viewId
-    doReturn(mock(android.util.Size::class.java)).`when`(view).size
-    return Scanner(camera, analyzer, mock(Handler::class.java), { _, _ -> },
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).apply {
-        select(view)
-        attachActivity(mock(Lifecycle::class.java))
+/** Construction and activation of scanners for synchronous tests. */
+internal object ScannerTestSupport {
+    /** Real scanner with a ready preview and synchronous main dispatcher for frame/lifetime tests. */
+    fun scannerForTest(
+        camera: Camera,
+        analyzer: ImageBarcodeAnalyzer,
+        view: ScannerConsumer = mock(ScannerConsumer::class.java),
+    ): Scanner {
+        doReturn(42).`when`(view).viewId
+        doReturn(mock(android.util.Size::class.java)).`when`(view).size
+        return Scanner(camera, analyzer, mock(Handler::class.java), { _, _ -> },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).apply {
+            select(view)
+            attachActivity(mock(Lifecycle::class.java))
+        }
     }
-}
 
-internal fun Scanner.captureForTest() = runBlocking {
-    capture(ScannerConfiguration())
+    /** Activates a selected test consumer with default controls. */
+    fun Scanner.captureForTest() = runBlocking {
+        capture(ScannerConfiguration())
+    }
 }

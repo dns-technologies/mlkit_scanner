@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.Lifecycle
+import com.dns_technologies.mlkit_scanner.PluginError.Companion.fail
 import com.dns_technologies.mlkit_scanner.permissions.PermissionGateway
 import com.dns_technologies.mlkit_scanner.scanner.*
 import com.dns_technologies.mlkit_scanner.scanner.components.analyzer.mlkit.MlkitImageBarcodeAnalyzer
@@ -12,7 +13,12 @@ import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPrevie
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.x.XCamera
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
 import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
-import com.dns_technologies.mlkit_scanner.utils.*
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireBoolean
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireFiniteFloat
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireInt
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireMap
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireSize
+import com.dns_technologies.mlkit_scanner.utils.ExceptionCollector
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -322,18 +328,31 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         },
         analyzerFactory = ::MlkitImageBarcodeAnalyzer,
         mainHandler = mainHandler,
-        onReleased = { device, _ ->
-            if (scanner === device) {
-                scanner = null
-                trackDisposal(device)
-                publishPreview(null)
-            }
-        },
+        onReleased = ::onScannerReleased,
         onResult = ::emitResult,
         onPreviewChanged = { device, description ->
             if (scanner === device) publishPreview(description)
         },
     )
+
+    /** Withdraws the preview and reports failures after the original capture has already succeeded. */
+    private fun onScannerReleased(device: Scanner, cause: Throwable) {
+        if (scanner !== device) return
+        scanner = null
+        trackDisposal(device)
+        publishPreview(null)
+        val lease = selected?.takeIf { it.configured } ?: return
+        if (cause === PluginError.CameraSessionDisposed) return
+        val error = cause as? PluginError ?: PluginError.CameraError("Camera stopped", cause = cause)
+        channel?.invokeMethod(
+            "onCaptureError",
+            mapOf(
+                "viewId" to lease.consumer.viewId,
+                "captureId" to lease.id,
+                "error" to mapOf("code" to error.errorCode, "message" to error.channelMessage) + error.details,
+            ),
+        )
+    }
 
     /** Tracks an unfinished camera disposal so subsequent callers can await its completion. */
     private fun trackDisposal(device: Scanner) {

@@ -118,6 +118,18 @@ internal class XCameraFixture {
     }
 
     companion object {
+        /** Runs a scenario with a camera that is disposed even if an assertion fails. */
+        fun withCameraFixture(block: (XCameraFixture) -> Unit) {
+            val fixture = XCameraFixture()
+            try {
+                block(fixture)
+            } finally {
+                fixture.onAvailability = {}
+                fixture.camera.dispose()
+                ShadowLooper.idleMainLooper()
+            }
+        }
+
         fun viewPort(rotation: Int = Surface.ROTATION_0, aspect: Rational = Rational(1, 1)) =
             ViewPort.Builder(aspect, rotation).build()
         fun <T> anyValue(): T = any<T>()
@@ -150,16 +162,5 @@ internal class PreviewSurfaceRequest {
 
     private companion object {
         fun <T> anyValue(): T = any<T>()
-    }
-}
-
-internal fun withCameraFixture(block: (XCameraFixture) -> Unit) {
-    val fixture = XCameraFixture()
-    try {
-        block(fixture)
-    } finally {
-        fixture.onAvailability = {}
-        fixture.camera.dispose()
-        ShadowLooper.idleMainLooper()
     }
 }

@@ -1,5 +1,7 @@
 package com.dns_technologies.mlkit_scanner.utils
 
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireFiniteFloat
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireInt
 import com.dns_technologies.mlkit_scanner.PluginError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame

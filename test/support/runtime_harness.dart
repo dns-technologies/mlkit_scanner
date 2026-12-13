@@ -13,7 +13,7 @@ import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 /// Shared platform-channel fixture for scanner tests.
 class RuntimeHarness {
   RuntimeHarness() {
-    FlutterError.onError = errors.add;
+    FlutterError.onError = _errors.add;
     ScannerRuntime.instance = runtime;
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
@@ -41,7 +41,7 @@ class RuntimeHarness {
 
   final calls = <MethodCall>[];
 
-  final errors = <FlutterErrorDetails>[];
+  final _errors = <FlutterErrorDetails>[];
 
   final _previousErrorHandler = FlutterError.onError;
 
@@ -64,6 +64,16 @@ class RuntimeHarness {
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   Iterable<String> get methods => calls.map((call) => call.method);
+
+  /// Unconsumed framework errors, checked again during teardown.
+  Iterable<FlutterErrorDetails> get errors => _errors;
+
+  /// Consumes the single expected error so later failures still fail the test.
+  FlutterErrorDetails takeError() {
+    final error = _errors.single;
+    _errors.clear();
+    return error;
+  }
 
   BarcodeScannerController controller({bool scanning = false, ValueChanged<Barcode>? onScan, ValueChanged<bool>? onTorchChanged}) {
     final controller = BarcodeScannerController(onScan: onScan, onTorchChanged: onTorchChanged);
@@ -102,17 +112,17 @@ class RuntimeHarness {
     if (_disposed) return;
     _disposed = true;
     handler = null;
-    for (final controller in controllers) {
-      await runtime.unregister(controller);
-      controller.dispose();
-    }
     try {
-      await runtime.dispose();
-    } catch (_) {
-      if (!terminalFailureExpected) rethrow;
+      for (final controller in controllers) {
+        await runtime.unregister(controller);
+        controller.dispose();
+      }
+      if (!terminalFailureExpected) await runtime.dispose();
+      expect(_errors, isEmpty, reason: 'Unexpected Flutter errors');
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+      FlutterError.onError = _previousErrorHandler;
     }
-    messenger.setMockMethodCallHandler(channel, null);
-    FlutterError.onError = _previousErrorHandler;
   }
 
   static Future<void> flush() => Future<void>.delayed(Duration.zero);

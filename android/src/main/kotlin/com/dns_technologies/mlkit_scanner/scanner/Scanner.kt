@@ -68,10 +68,16 @@ internal class Scanner(
     val viewId: Int?
         get() = view?.viewId
 
-    /** Last acknowledged settings of the shared camera. */
-    private var appliedConfiguration: ScannerConfiguration? = null
-    /** Whether a gesture or uncertain camera state requires restoring autofocus. */
-    private var focusNeedsReset = true
+    /** Last acknowledged settings, retained across a device interruption or a rejected change. */
+    private var confirmedConfiguration: ScannerConfiguration? = null
+    /** Which controls can be reused without another camera request. */
+    private var controls = ControlState.Unknown
+    /** Settings still known to match the hardware zoom and torch. */
+    private val appliedConfiguration: ScannerConfiguration?
+        get() = when (controls) {
+            ControlState.Applied, ControlState.FocusChanged -> confirmedConfiguration
+            ControlState.Unknown, ControlState.Interrupted -> null
+        }
     /** Latest recognition region, published from controls to the analysis worker. */
     @Volatile private var cropArea: RecognizeVisorCropRect? = null
     /** Frame processing and recognition subscriptions shared across camera captures. */
@@ -110,56 +116,62 @@ internal class Scanner(
     /** Applies capture settings and starts the camera; requires granted camera permission. */
     suspend fun capture(configuration: ScannerConfiguration) {
         if (viewId == null) return
+        if (controls == ControlState.Interrupted) controls = ControlState.Unknown
         val capture = Any()
         pendingCapture = capture
         // Camera2 may still deliver frames from the previous zoom, AF or torch configuration.
         analysis.pause()
         runOperation { id ->
-            val context = currentCoroutineContext()
-            context.ensureActive()
+            currentCoroutineContext().ensureActive()
             awaitCameraReady()
-            val controls = context[Job]
-            captureControls = controls
-            try {
-                val previous = appliedConfiguration
-                cropArea = configuration.cropArea
-                // Focus reset can wait for a camera frame; apply framing before that wait.
-                if (previous?.zoomRatio != configuration.zoomRatio)
-                    control(id) { camera.setZoomRatio(configuration.zoomRatio) }
-                if (focusNeedsReset) control(id, camera::resetFocus)
-                if (previous?.torchEnabled != configuration.torchEnabled ||
-                    camera.torchEnabled != configuration.torchEnabled
-                ) {
-                    control(id) { camera.setTorch(configuration.torchEnabled) }
-                }
-                context.ensureActive()
-                // A ready camera may belong to a different session after a background transition.
-                if (pendingCapture !== capture || !camera.isReady)
-                    throw CancellationException("Camera configuration was interrupted")
-                appliedConfiguration = configuration
-                focusNeedsReset = false
-                pendingCapture = null
-                scan?.resumeIfReady()
-            } finally {
-                if (captureControls === controls) captureControls = null
-            }
+            cropArea = configuration.cropArea
+            applyControls(id, configuration)
+            if (pendingCapture !== capture) throw CancellationException("Camera configuration was interrupted")
+            pendingCapture = null
+            scan?.resumeIfReady()
         }
         if (pendingCapture === capture) throw CancellationException("Camera configuration was interrupted")
     }
 
+    /** Applies device controls in capture order, publishing the snapshot only after all acknowledgments. */
+    private suspend fun applyControls(id: Int, configuration: ScannerConfiguration) {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        val job = context[Job]
+        captureControls = job
+        try {
+            val previous = appliedConfiguration
+            // Focus reset can wait for a camera frame; apply framing before that wait.
+            if (previous?.zoomRatio != configuration.zoomRatio)
+                control(id) { camera.setZoomRatio(configuration.zoomRatio) }
+            if (controls != ControlState.Applied) control(id, camera::resetFocus)
+            if (previous?.torchEnabled != configuration.torchEnabled ||
+                camera.torchEnabled != configuration.torchEnabled
+            ) {
+                control(id) { camera.setTorch(configuration.torchEnabled) }
+            }
+            context.ensureActive()
+            if (!camera.isReady) throw CancellationException("Camera configuration was interrupted")
+            confirmedConfiguration = if (configuration.cropArea == cropArea) configuration else configuration.copy(cropArea = cropArea)
+            controls = ControlState.Applied
+        } finally {
+            if (captureControls === job) captureControls = null
+        }
+    }
+
     /** Sets the absolute zoom ratio and waits for the camera to acknowledge the change. */
-    suspend fun setZoomRatio(value: Float) = runOperation { id ->
+    suspend fun setZoomRatio(value: Float) = updateControl { id ->
         if (appliedConfiguration?.zoomRatio != value) {
             control(id) { camera.setZoomRatio(value) }
-            appliedConfiguration = appliedConfiguration?.copy(zoomRatio = value)
+            confirmedConfiguration = confirmedConfiguration?.copy(zoomRatio = value)
         }
     }
 
     /** Sets the torch state and waits for the camera to acknowledge the change. */
-    suspend fun setTorch(enabled: Boolean) = runOperation { id ->
+    suspend fun setTorch(enabled: Boolean) = updateControl { id ->
         if (appliedConfiguration?.torchEnabled != enabled || camera.torchEnabled != enabled) {
             control(id) { camera.setTorch(enabled) }
-            appliedConfiguration = appliedConfiguration?.copy(torchEnabled = enabled)
+            confirmedConfiguration = confirmedConfiguration?.copy(torchEnabled = enabled)
         }
     }
 
@@ -171,7 +183,7 @@ internal class Scanner(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (operation != null && !operationIsFocus || !camera.isReady) return@launch
             try {
-                focusNeedsReset = true
+                if (controls == ControlState.Applied) controls = ControlState.FocusChanged
                 runOperation(isFocus = true) { id ->
                     val size = view?.size ?: throw PluginError.CameraSessionDisposed
                     control(id) {
@@ -211,7 +223,7 @@ internal class Scanner(
     fun setCropArea(crop: RecognizeVisorCropRect) {
 
         cropArea = crop
-        appliedConfiguration = appliedConfiguration?.copy(cropArea = crop)
+        confirmedConfiguration = confirmedConfiguration?.copy(cropArea = crop)
     }
 
     /** Revokes the consumer without stopping the shared camera stream. */
@@ -297,13 +309,7 @@ internal class Scanner(
             camera.bind(
                 lifecycleOwner = lifecycleOwner ?: throw PluginError.CameraSessionDisposed,
                 analysisExecutor = analysis.getOrCreateAnalysisExecutor(),
-                onAvailabilityChanged = { availability ->
-                    if (availability is CameraAvailability.Closed) {
-                        invalidateCameraSettings()
-                        captureControls?.cancel()
-                    }
-                    if (!isDisposed) scan?.resumeIfReady()
-                },
+                onAvailabilityChanged = ::onAvailabilityChanged,
                 onError = { error -> if (!isDisposed) dispose(error) },
             ).await()
         } catch (error: Exception) {
@@ -315,6 +321,42 @@ internal class Scanner(
             }
             throw error
         }
+    }
+
+    /** Restores the selected owner's controls before allowing frames from a reopened device. */
+    private fun onAvailabilityChanged(availability: CameraAvailability) {
+        if (isDisposed) return
+        if (availability is CameraAvailability.Closed) {
+            controls = if (view != null && pendingCapture == null && confirmedConfiguration != null) {
+                ControlState.Interrupted
+            } else {
+                ControlState.Unknown
+            }
+            captureControls?.cancel()
+            scan?.resumeIfReady()
+            return
+        }
+
+        if (controls != ControlState.Interrupted) return
+        val settings = confirmedConfiguration ?: return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                runOperation { id ->
+                    applyControls(id, settings)
+                    scan?.resumeIfReady()
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (controls == ControlState.Interrupted) dispose(error)
+            }
+        }
+    }
+
+    /** Orders incremental changes after restoration without delaying a replacement capture. */
+    private suspend fun updateControl(action: suspend (Int) -> Unit) {
+        if (controls == ControlState.Interrupted && camera.isReady) operation?.await()
+        runOperation(action = action)
     }
 
     /**
@@ -377,19 +419,24 @@ internal class Scanner(
         }
     }
 
-    /** Cancels the pending camera-control operation. */
+    /** Ends the owner's work and keeps only settings still known to match the shared camera. */
     private fun cancelOperation() {
         val previous = operation
         operation = null
-        if (previous != null) invalidateCameraSettings()
+        if (previous != null || appliedConfiguration == null) {
+            controls = ControlState.Unknown
+            confirmedConfiguration = null
+        }
         previous?.cancel()
     }
 
     /** Invalidates settings that must be restored before the camera can be reused. */
     private fun invalidateCameraSettings() {
-        appliedConfiguration = null
-        focusNeedsReset = true
+        if (controls != ControlState.Interrupted) controls = ControlState.Unknown
     }
+
+    /** Hardware state relative to the last successfully applied configuration. */
+    private enum class ControlState { Unknown, Applied, FocusChanged, Interrupted }
 
     /**
      * Recognition subscription for one capture. Queued results expire with this subscription,
@@ -415,7 +462,7 @@ internal class Scanner(
         /** Enables analysis only for this selected, ready scan and drops stale deliveries. */
         fun resumeIfReady() {
             if (scan === this && viewId == id && camera.isReady) {
-                if (pendingCapture == null) analysis.resume()
+                if (pendingCapture == null && controls != ControlState.Interrupted) analysis.resume()
             } else {
                 // Closing and reopening must not revive results from the previous camera stream.
                 analysis.pause()

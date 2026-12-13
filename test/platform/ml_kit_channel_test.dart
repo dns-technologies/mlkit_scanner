@@ -149,6 +149,23 @@ void main() {
         expect(events, [a.subscriptionId]);
       });
 
+      test('failed preview cleanup preserves the startup error and permits a fresh subscription', () async {
+        h.handler = (call) async {
+          if (call.method == 'subscribePreview') throw PlatformException(code: '1', message: 'startup');
+          if (call.method == 'unsubscribePreview') throw PlatformException(code: '8', message: 'cleanup');
+          return null;
+        };
+        await expectLater(
+          channel.subscribePreview(subscriptionId: 'retry'),
+          throwsA(isA<CameraInitializationException>().having((e) => e.message, 'message', 'startup')),
+        );
+        expect(h.errors, isEmpty);
+        h.handler = null;
+        await channel.subscribePreview(subscriptionId: 'retry');
+        await channel.unsubscribePreview('retry');
+        expect(h.methods, ['subscribePreview', 'unsubscribePreview', 'subscribePreview', 'unsubscribePreview']);
+      });
+
       test('invalid initial preview metadata releases its allocated endpoint', () async {
         h.handler = (call) async {
           if (call.method == 'subscribePreview') {

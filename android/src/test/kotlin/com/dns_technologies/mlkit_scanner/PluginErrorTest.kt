@@ -1,5 +1,7 @@
 package com.dns_technologies.mlkit_scanner
 
+import com.dns_technologies.mlkit_scanner.ErrorAssertions.verifyError
+import com.dns_technologies.mlkit_scanner.PluginError.Companion.fail
 import io.flutter.plugin.common.MethodChannel
 import org.junit.Assert.assertTrue
 import org.mockito.ArgumentCaptor

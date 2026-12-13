@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:meta/meta.dart' as meta;
 import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
@@ -15,7 +16,7 @@ export 'package:mlkit_scanner/platform/scanner_consumer.dart' show ScannerCaptur
 /// Manages one consumer's settings, camera ownership and recognition callbacks.
 ///
 /// Camera commands report failures through [onError] or Flutter and complete after delivery.
-@internal
+@meta.internal
 class BarcodeScannerController implements ScannerConsumer {
   BarcodeScannerController({this.onError, this.onScan, this.onTorchChanged, this.retainPreview});
 

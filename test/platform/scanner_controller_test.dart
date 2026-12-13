@@ -15,9 +15,7 @@ import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 
 import '../support/runtime_harness.dart';
 
-void main() => group('$BarcodeScannerController', _controllerTests);
-
-void _controllerTests() {
+void main() => group('$BarcodeScannerController', () {
   TestWidgetsFlutterBinding.ensureInitialized();
   late RuntimeHarness harness;
   late BarcodeScannerController controller;
@@ -120,7 +118,7 @@ void _controllerTests() {
 
       await scanner.capture();
 
-      expect(harness.errors.single.exception, isArgumentError);
+      expect(harness.takeError().exception, isArgumentError);
       expect(harness.calls, isEmpty);
     });
 
@@ -158,12 +156,12 @@ void _controllerTests() {
       for (final delay in [-1, 0x80000000]) {
         controller.applyConfiguration(ScannerConfiguration(zoomRatio: 3, scanDelay: delay));
         await RuntimeHarness.flush();
-        expect(harness.errors.removeLast().exception, isA<RangeError>());
+        expect(harness.takeError().exception, isA<RangeError>());
       }
       for (final zoom in [0.0, -1.0, double.nan, double.infinity]) {
         controller.applyConfiguration(ScannerConfiguration(zoomRatio: zoom, torchEnabled: true));
         await RuntimeHarness.flush();
-        expect(harness.errors.removeLast().exception, isArgumentError);
+        expect(harness.takeError().exception, isArgumentError);
       }
       for (final crop in [
         const CropRect(scaleWidth: 0),
@@ -175,7 +173,7 @@ void _controllerTests() {
       ]) {
         controller.applyConfiguration(ScannerConfiguration(cropRect: crop, torchEnabled: true));
         await RuntimeHarness.flush();
-        expect(harness.errors.removeLast().exception, isArgumentError);
+        expect(harness.takeError().exception, isArgumentError);
       }
       expect(controller.configuration, same(original));
     });
@@ -209,7 +207,7 @@ void _controllerTests() {
       controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 0));
       expect(controller.configuration, same(current));
       await RuntimeHarness.flush();
-      expect(harness.errors.single.exception, isArgumentError);
+      expect(harness.takeError().exception, isArgumentError);
       controller.setForeground(false);
       await RuntimeHarness.flush();
       controller.setForeground(true);
@@ -236,7 +234,7 @@ void _controllerTests() {
       controller.applyConfiguration(rejected);
       await controller.capture();
 
-      expect(harness.errors.single.exception, isArgumentError);
+      expect(harness.takeError().exception, isArgumentError);
       expect(harness.calls, isEmpty);
       controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 2));
       await controller.capture();
@@ -259,7 +257,7 @@ void _controllerTests() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       controller.applyConfiguration(configuration);
       await RuntimeHarness.flush();
-      expect(harness.errors.single.exception, isA<UnsupportedError>());
+      expect(harness.takeError().exception, isA<UnsupportedError>());
       expect(controller.configuration, same(original));
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       controller.applyConfiguration(configuration);
@@ -327,8 +325,9 @@ void _controllerTests() {
       expect(harness.errors, isEmpty);
       await delivery;
 
-      expect(harness.errors.single.exception, same(error));
-      expect(harness.errors.single.stack, same(stack));
+      final details = harness.takeError();
+      expect(details.exception, same(error));
+      expect(details.stack, same(stack));
     });
   });
 
@@ -403,7 +402,7 @@ void _controllerTests() {
       expect(torches, [true]);
     });
   });
-}
+});
 
 /// Simulates an immediate failure while accepting new settings.
 class _FailingSettingsRuntime extends ScannerRuntime {

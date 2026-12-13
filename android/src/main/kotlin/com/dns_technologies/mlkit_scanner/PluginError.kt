@@ -80,17 +80,19 @@ internal sealed class PluginError(
             const val ERROR_CODE = "9"
         }
     }
-}
 
-/** Reports a native failure with a stable channel code and source stack trace. */
-internal fun Result.fail(failure: Throwable) {
-    if (failure is PluginError) {
-        error(failure.errorCode, failure.channelMessage, failure.details)
-    } else {
-        error(
-            PluginError.UnknownError.errorCode,
-            failure.message ?: PluginError.UnknownError.message,
-            mapOf("stacktrace" to failure.stackTraceToString()),
-        )
+    internal companion object {
+        /** Reports a native failure with a stable channel code and source stack trace. */
+        fun Result.fail(failure: Throwable) {
+            if (failure is PluginError) {
+                error(failure.errorCode, failure.channelMessage, failure.details)
+            } else {
+                error(
+                    PluginError.UnknownError.errorCode,
+                    failure.message ?: PluginError.UnknownError.message,
+                    mapOf("stacktrace" to failure.stackTraceToString()),
+                )
+            }
+        }
     }
 }

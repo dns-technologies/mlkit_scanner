@@ -13,6 +13,12 @@ class ScannerRuntime {
   ScannerRuntime(this._channel) : _resources = ScannerResources(_channel) {
     _events.add(_channel.scanResults.listen((event) => _session?.deliverScan(event)));
     _events.add(_channel.torchToggleStream.listen((event) => _session?.deliverTorch(event)));
+    _events.add(
+      _channel.captureErrors.listen((event) {
+        final session = _session;
+        if (session != null && session.owns(event)) unawaited(_reportCaptureFailure(session, event.value));
+      }),
+    );
   }
 
   /// App-wide grace period used when scheduling the next idle shutdown.
@@ -36,8 +42,8 @@ class ScannerRuntime {
   /// Current camera session, including one still waiting for activation.
   ScannerCaptureSession? _session;
 
-  /// Last owner, eligible to restore capture when no other owner is selected.
-  ScannerConsumer? _lastOwner;
+  /// Last accepted capture, including while its owner is idle or awaiting cleanup.
+  ScannerCaptureSession? _lastCapture;
 
   /// Deadline for releasing the camera while idle or manually paused.
   Timer? _idle;
@@ -86,7 +92,7 @@ class ScannerRuntime {
   /// Removes a consumer and releases capture only if it still owns one.
   Future<void> unregister(ScannerConsumer consumer) async {
     if (!_consumers.remove(consumer)) return;
-    if (identical(_lastOwner, consumer)) _lastOwner = null;
+    if (identical(_lastCapture?.consumer, consumer)) _lastCapture = null;
     await _closeSession(consumer, pause: false);
   }
 
@@ -94,7 +100,7 @@ class ScannerRuntime {
   bool isCurrent(ScannerConsumer consumer) => _session?.consumer == consumer && _session!.active;
 
   /// Whether the consumer was the last owner and no capture is currently selected.
-  bool canRestoreCapture(ScannerConsumer consumer) => _session == null && identical(_lastOwner, consumer);
+  bool canRestoreCapture(ScannerConsumer consumer) => _session == null && identical(_lastCapture?.consumer, consumer);
 
   /// Whether the runtime and consumer both allow a new capture.
   bool _canCapture(ScannerConsumer consumer) {
@@ -114,7 +120,7 @@ class ScannerRuntime {
     if (_session != previous || !_canCapture(consumer)) return;
     final session = ScannerCaptureSession(channel: _channel, consumer: consumer);
     _session = session;
-    _lastOwner = consumer;
+    _lastCapture = session;
     _updateIdleDisposal();
     if (previous != null) {
       unawaited(previous.close().catchError(previous.consumer.reportError));
@@ -126,15 +132,25 @@ class ScannerRuntime {
     try {
       await session.start(_prepareCapture(session, retention));
     } catch (error, stack) {
-      if (identical(_session, session)) {
-        _session = null;
-        final closing = session.close();
-        consumer.setCaptureState(ScannerCaptureState.released);
-        _updateIdleDisposal();
-        await closing.catchError(consumer.reportError);
-        Error.throwWithStackTrace(error, stack);
-      }
+      if (await _closeFailedCapture(session)) Error.throwWithStackTrace(error, stack);
     }
+  }
+
+  /// Reports a terminal camera failure that arrived after the capture command returned.
+  Future<void> _reportCaptureFailure(ScannerCaptureSession session, Object error) async {
+    if (await _closeFailedCapture(session)) await session.consumer.reportError(error, StackTrace.current);
+  }
+
+  /// Releases a failed capture and checks whether its error still belongs to the last request.
+  Future<bool> _closeFailedCapture(ScannerCaptureSession session) async {
+    if (!identical(_session, session)) return false;
+    _session = null;
+    final closing = session.close();
+    session.consumer.setCaptureState(ScannerCaptureState.released);
+    _updateIdleDisposal();
+    await closing.catchError(MlKitChannel.logCleanupError);
+    // The same controller can start a different capture while release is pending.
+    return identical(_lastCapture, session);
   }
 
   /// Revokes ownership while leaving the stream warm for the next capture.
@@ -259,7 +275,7 @@ class ScannerRuntime {
     _cancelIdleDisposal();
     final owners = {_session?.consumer, _pause?.owner}.nonNulls;
     _consumers.clear();
-    _lastOwner = null;
+    _lastCapture = null;
     // These local broadcast streams have no asynchronous cancellation handlers.
     for (final subscription in _events) {
       unawaited(subscription.cancel());

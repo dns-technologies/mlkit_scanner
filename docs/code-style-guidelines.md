@@ -12,6 +12,13 @@ Test filenames and grouping follow the [test guidelines](test-guidelines.md).
   Split a class when an operation has its own state, lifetime or failure handling.
   Keep closely related operations together. Remove layers that only forward calls
   or duplicate another object's decisions.
+- Declare operations as methods of the type that owns the behavior. Do not
+  declare standalone functions at file scope in production, examples or tests.
+  Use an instance method for work involving object state and a static method
+  for operations shared by the type. In Kotlin, put shared methods and
+  extension functions inside the responsible object or companion object.
+  Keep test helpers with their fixture and register Dart test groups directly
+  in `main`. Required entry points such as Dart's `main` stay at file scope.
 - Keep mutable state private to its owner. Expose read-only observations and
   methods that perform complete operations. A caller should never have to set
   several flags in the right order to make another object consistent. Kotlin

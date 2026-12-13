@@ -182,8 +182,10 @@ deadline reuses the camera; resuming later initializes it again. Camera controls
 apply immediately while the paused capture remains warm. After expiry, settings
 are retained for resume and focus is unavailable. Recognition requires both `scanning: true` and
 `cameraPaused: false`. Changes to `scanDelay` are retained until recognition resumes.
-`scanDelay: 0` removes the successful-result cooldown. Both platforms wait
-**1000 ms after an attempt without a barcode**, measured from completion.
+`scanDelay: 0` removes the successful-result cooldown. After an attempt without
+a barcode, both platforms schedule the next attempt **1000 ms after completion**.
+On Android, a scene change can trigger one extra attempt after at least 150 ms.
+If that attempt finds no barcode, the original deadline stays in place.
 Starting or resuming recognition, including after a camera handoff, discards the
 previous cooldown. The first available frame can be analyzed as soon as any
 in-flight analysis finishes. Analysis duration and frame availability also affect
@@ -195,6 +197,11 @@ Zoom, flash and crop changes from the same widget update share one native
 all requested controls. Hardware changes are sequential, not an atomic transaction;
 a control failure is delivered through `onError` and the next settings update
 reapplies the full current configuration.
+
+On Android, if the device closes and reopens during a capture, recognition
+waits for the last confirmed zoom and torch settings and a focus reset.
+If restoration fails, the scanner releases the capture and reports the error
+through `onError`.
 
 Discover iOS cameras with `await MLKitUtils.getIosAvailableCameras()` and pass a
 returned `IosCamera` to `camera`. Discovery does not require a scanner controller.
@@ -286,6 +293,8 @@ Native class names and camera-state codes are not exposed as separate fields.
 On iOS, the stack records where the failure was captured or reported.
 Without `onError`, errors are reported through `FlutterError.reportError`.
 Asynchronous disposal failures also use Flutter's error handler.
+If cleanup also fails after a startup error, the scanner reports the startup
+error to the caller and logs the cleanup failure separately.
 
 Recognition attempts that find no barcode and native per-frame recognition errors
 do not invoke `onError`; they use the unsuccessful-attempt cooldown.
