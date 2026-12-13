@@ -21,9 +21,9 @@ protected constructor(currentTimeMs: () -> Long = android.os.SystemClock::elapse
     /** Protects analysis ownership and deferred disposal decisions. */
     private val lifecycleLock = Any()
     // Guarded by lifecycleLock. Recognition and resource cleanup never hold this lock.
-    /** Exclusive recognition ownership, guarded by [lifecycleLock]. */
+    /** Whether a frame is currently being analyzed, guarded by [lifecycleLock]. */
     private var isAnalyzing = false
-    /** Terminal state that transfers cleanup to an active recognition invocation. */
+    /** Whether new frames are rejected and remaining resources are due for cleanup. */
     private var isDisposed = false
 
     /**

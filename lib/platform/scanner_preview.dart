@@ -70,7 +70,7 @@ class ScannerPreviewDescription {
   /// Visible source rectangle in texture pixels, before display rotation.
   final Rect? cropRect;
 
-  /// Rejects source crops that are empty, nonfinite or outside the texture.
+  /// Decodes a crop in texture pixels and rejects empty, nonfinite or out-of-bounds rectangles.
   static Rect? _decodeCrop(Map values, Size sourceSize) {
     if (!values.containsKey('cropLeft')) return null;
     final left = values['cropLeft'];

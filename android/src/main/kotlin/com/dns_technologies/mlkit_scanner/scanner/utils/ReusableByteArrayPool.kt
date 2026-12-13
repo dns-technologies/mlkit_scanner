@@ -15,7 +15,7 @@ internal class ReusableByteArrayPool(private val maxRetainedBuffers: Int = 1) {
     private val lock = ReentrantLock()
     /** Unleased arrays ordered from oldest to newest return. */
     private val availableBuffers = ArrayDeque<ByteArray>()
-    /** Disables retention while allowing independent temporary acquisitions. */
+    /** Whether the pool has stopped retaining arrays returned by completed leases. */
     private var isDisposed = false
 
     init {
@@ -73,7 +73,7 @@ internal class ReusableByteArrayPool(private val maxRetainedBuffers: Int = 1) {
  */
 internal class ByteArrayLease(val data: ByteArray, private val release: (ByteArray) -> Unit) :
     AutoCloseable {
-    /** Atomic guard ensuring the buffer is returned at most once. */
+    /** Whether the lease has already relinquished its buffer. */
     private val isClosed = AtomicBoolean(false)
 
     override fun close() {

@@ -8,7 +8,7 @@ import kotlinx.coroutines.Deferred
 /** Callback invoked when camera initialization fails. */
 typealias OnError = (e: Exception) -> Unit
 
-/** Callback invoked with a frame scoped to the duration of the callback. */
+/** Called with a borrowed frame that is valid only until the callback returns. */
 typealias OnCameraFrame = (frame: CameraFrame) -> Unit
 
 /** Callback invoked when the camera device opens or becomes unavailable. */
@@ -46,7 +46,7 @@ interface Camera {
     /** Reports current preview metadata, or null when output is withdrawn. */
     var onPreviewChanged: (CameraPreviewDescription?) -> Unit
 
-    /** Completes after disposal has released all camera and preview resources. */
+    /** Completion of camera and preview resource disposal. */
     val disposal: Deferred<Unit>
 
     /** Updates the preview viewport used to map recognition crops and focus coordinates. */
@@ -59,16 +59,12 @@ interface Camera {
     fun bind(
         lifecycleOwner: LifecycleOwner,
         analysisExecutor: ExecutorService,
-        onFrame: OnCameraFrame,
         onAvailabilityChanged: OnCameraAvailabilityChanged,
         onError: OnError,
     ): Deferred<Unit>
 
-    /**
-     * Selects the frame receiver for current and future bindings. A null receiver allows a preview-only
-     * stream. Adapters with a single stream can continue to use the callback passed to [bind].
-     */
-    fun setFrameReceiver(onFrame: OnCameraFrame?) = Unit
+    /** Sets the frame callback for current and future bindings. Passing null leaves only the preview active. */
+    fun setFrameReceiver(onFrame: OnCameraFrame?)
 
     /** Returns true when the camera has an active lifecycle binding. */
     fun isBound(): Boolean

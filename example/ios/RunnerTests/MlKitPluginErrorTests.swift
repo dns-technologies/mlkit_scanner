@@ -1,3 +1,4 @@
+import Flutter
 import XCTest
 @testable import mlkit_scanner
 
@@ -21,6 +22,8 @@ final class MlKitPluginErrorTests: XCTestCase {
         }
     }
 
+    // MARK: - Camera diagnostics
+
     func testCameraErrorSerializesAvailableDiagnosticContext() {
         let error = CameraError(
             message: "Camera failed to open",
@@ -40,6 +43,35 @@ final class MlKitPluginErrorTests: XCTestCase {
 
         XCTAssertEqual(Set(details.keys), ["stacktrace"])
         XCTAssertFalse(details["stacktrace"]?.isEmpty ?? true)
+    }
+
+    // MARK: - Flutter errors
+
+    func testDisposalHasAStableFlutterErrorAndNativeStack() {
+        let failure = FlutterError.scannerError(MlKitPluginError.cameraSessionDisposed)
+        XCTAssertEqual(failure.code, "8")
+        XCTAssertEqual(failure.message, "Camera session has been disposed")
+        let details = failure.details as? [String: String]
+        XCTAssertEqual(Set(details?.keys.map { $0 } ?? []), ["stacktrace"])
+        XCTAssertFalse(details?["stacktrace"]?.isEmpty ?? true)
+    }
+
+    func testCameraFailurePreservesTheOriginalStackAndCause() {
+        let error = CameraError(message: "Failed to set camera zoom ratio to 2.0", viewId: 42,
+                                underlyingError: PluginErrorTestCause.rejected, stackTrace: "native trace")
+        let failure = FlutterError.scannerError(error)
+        XCTAssertEqual(failure.code, "9")
+        XCTAssertEqual(failure.message, "Failed to set camera zoom ratio to 2.0: camera disconnected")
+        XCTAssertEqual(failure.details as? [String: String], ["stacktrace": "native trace"])
+    }
+
+    func testUnknownFailureKeepsItsLocalizedDescription() {
+        let failure = FlutterError.scannerError(PluginErrorTestCause.rejected)
+        XCTAssertEqual(failure.code, MlKitPluginError.unknownError.rawValue)
+        XCTAssertEqual(failure.message, PluginErrorTestCause.rejected.localizedDescription)
+        let details = failure.details as? [String: String]
+        XCTAssertEqual(Set(details?.keys.map { $0 } ?? []), ["stacktrace"])
+        XCTAssertFalse(details?["stacktrace"]?.isEmpty ?? true)
     }
 }
 

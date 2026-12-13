@@ -4,7 +4,11 @@ import XCTest
 @testable import mlkit_scanner
 
 final class SwiftMlkitScannerPluginTests: XCTestCase {
+    /// Sequence number for independent capture IDs within one test.
     private var nextCapture = 0
+
+    // MARK: - Preview and capture ownership
+
     func testPreviewMetadataPreservesTheChannelRepresentation() {
         let preview = CameraPreviewDescription(textureId: 42, width: 720, height: 1280, state: .streaming)
         let expected: [String: Any] = ["textureId": Int64(42), "width": 720, "height": 1280,
@@ -12,7 +16,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         XCTAssertEqual(SwiftMlkitScannerPlugin.previewArguments(preview) as NSDictionary, expected as NSDictionary)
 
         var paused = preview
-        paused.state = .paused
+        paused.pause()
         XCTAssertEqual(SwiftMlkitScannerPlugin.previewArguments(paused)["state"] as? String, "paused")
     }
 
@@ -63,50 +67,27 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         XCTAssertNil(call(plugin, "pauseCameraMethod", ["captureId": current]))
         _ = call(plugin, "disposeScanner")
     }
-    func testPreviewSubscriptionsReturnSnapshotAndDistinctSubscriptionIds() {
-        let plugin = makePlugin(RecordingTextureRegistry())
-        let a = call(plugin, "subscribePreview") as! [String: Any]
-        let b = call(plugin, "subscribePreview") as! [String: Any]
-        XCTAssertNotEqual(a["subscriptionId"] as? String, b["subscriptionId"] as? String)
-        XCTAssertTrue(a["description"] is NSNull)
-        _ = call(plugin, "unsubscribePreview", ["subscriptionId": a["subscriptionId"]!])
-        _ = call(plugin, "disposeScanner")
-    }
-    func testUnsubscribingPreviewStopsDeliveryWithoutRemovingOtherSubscribers() {
+    func testStalePreviewUnsubscribeCannotWithdrawCurrentStream() {
         let messenger = TestBinaryMessenger()
         let plugin = makePlugin(RecordingTextureRegistry(), messenger: messenger)
-        let removed = call(plugin, "subscribePreview") as! [String: Any]
-        let active = call(plugin, "subscribePreview") as! [String: Any]
-        let capture = capture(plugin, viewId: 1)
-        _ = call(plugin, "release", ["captureId": capture])
-
-        _ = call(plugin, "unsubscribePreview", ["subscriptionId": removed["subscriptionId"]!])
-        _ = call(plugin, "disposeScanner")
-
-        XCTAssertFalse(messenger.calls.isEmpty)
-        for event in messenger.calls {
-            XCTAssertEqual(event.method, "onPreviewState")
-            let arguments = event.arguments as? [String: Any]
-            XCTAssertEqual(arguments?["subscriptionId"] as? String, active["subscriptionId"] as? String)
-            XCTAssertTrue(arguments?["description"] is NSNull)
-        }
-    }
-
-    func testPreviewUnsubscribeDuringDeliverySuppressesRemainingQueuedSubscribers() {
-        let messenger = TestBinaryMessenger()
-        let plugin = makePlugin(RecordingTextureRegistry(), messenger: messenger)
-        let subscriptions = (0..<2).map { _ in call(plugin, "subscribePreview") as! [String: Any] }
-        messenger.onSend = {
-            for subscription in subscriptions {
-                _ = self.call(plugin, "unsubscribePreview", ["subscriptionId": subscription["subscriptionId"]!])
-            }
-        }
-
+        let first = call(plugin, "subscribePreview", ["subscriptionId": "old"]) as! [String: Any]
+        XCTAssertTrue(first["description"] is NSNull)
+        _ = call(plugin, "subscribePreview", ["subscriptionId": "active"])
+        _ = call(plugin, "unsubscribePreview", ["subscriptionId": "old"])
         _ = call(plugin, "disposeScanner")
 
         XCTAssertEqual(messenger.calls.count, 1)
-        messenger.onSend = nil
+        XCTAssertEqual(messenger.calls.first?.method, "onPreviewState")
+        let arguments = messenger.calls.first?.arguments as? [String: Any]
+        XCTAssertEqual(arguments?["subscriptionId"] as? String, "active")
+        XCTAssertTrue(arguments?["description"] is NSNull)
+
+        _ = call(plugin, "unsubscribePreview", ["subscriptionId": "active"])
+        _ = call(plugin, "disposeScanner")
+        XCTAssertEqual(messenger.calls.count, 1)
     }
+
+    // MARK: - Recognition subscriptions
 
     func testScanCanBeCancelledAndRestartedWithoutReacquiringCamera() throws {
         let camera = PluginTestCamera()
@@ -165,6 +146,29 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         XCTAssertEqual(resultCount, 1)
     }
 
+    func testReplacingScanDuringCaptureWaitsForResumeAndUsesLatestDelay() {
+        let camera = PluginTestCamera()
+        camera.holdResume = true
+        let analyzer = PluginTestAnalyzer()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera, analyzer: analyzer)
+        defer { _ = call(plugin, "disposeScanner") }
+        var arguments = captureArguments(viewId: 1, captureId: "capture")
+        arguments["subscriptionId"] = "old"
+        var replies = 0
+        plugin.handle(FlutterMethodCall(methodName: "capture", arguments: arguments)) { XCTAssertNil($0); replies += 1 }
+
+        XCTAssertNil(call(plugin, "startScan", ["captureId": "capture", "subscriptionId": "new", "delay": 100]))
+        XCTAssertNil(call(plugin, "setScanDelay", ["captureId": "capture", "delay": 250]))
+        XCTAssertNil(analyzer.subscription)
+        XCTAssertNil(camera.recognitionHandler)
+
+        camera.pendingResume?(nil)
+        XCTAssertEqual(replies, 1)
+        XCTAssertEqual(analyzer.delays, [250])
+        XCTAssertNotNil(analyzer.subscription)
+        XCTAssertNotNil(camera.recognitionHandler)
+    }
+
     func testCancellingChildLeaseDuringCapturePreventsLateScanStartup() {
         let camera = PluginTestCamera()
         camera.holdResume = true
@@ -185,6 +189,8 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         XCTAssertNil(analyzer.subscription)
         _ = call(plugin, "disposeScanner")
     }
+
+    // MARK: - Capture validation and cancellation
 
     func testCaptureRejectsMalformedViewIdsWithoutRevokingTheActiveOwner() {
         let camera = PluginTestCamera()
@@ -256,6 +262,158 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         XCTAssertNotNil(camera.recognitionHandler)
     }
 
+    // MARK: - Capture-scoped controls
+
+    func testAvailableCamerasReturnChannelDescriptorsWithoutCapture() {
+        let plugin = makePlugin(RecordingTextureRegistry())
+        let cameras = call(plugin, "getIosAvailableCameras") as? [[String: Any]]
+        XCTAssertNotNil(cameras)
+        for camera in cameras ?? [] {
+            XCTAssertNotNil(camera["type"] as? Int)
+            XCTAssertNotNil(camera["position"] as? Int)
+        }
+    }
+
+    func testZoomAppliesToTheSelectedCamera() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        XCTAssertNil(call(plugin, "setZoomRatio", ["captureId": id, "value": 2.5]))
+        XCTAssertEqual(camera.zoomRatio, 2.5)
+    }
+
+    func testTorchAppliesToTheSelectedCamera() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        XCTAssertNil(call(plugin, "toggleFlash", ["captureId": id, "value": true]))
+        XCTAssertEqual(camera.torchEnabled, true)
+    }
+
+    func testCropAppliesToTheSelectedCamera() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        XCTAssertNil(call(plugin, "setCropAreaMethod", ["captureId": id, "cropRect": ["scaleWidth": 0.5]]))
+        XCTAssertEqual(camera.cropRect?.scaleWidth, 0.5)
+    }
+
+    func testInvalidControlsDoNotChangeTheCamera() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        let invalid: [(String, [String: Any])] = [
+            ("setZoomRatio", ["captureId": id, "value": "bad"]),
+            ("toggleFlash", ["captureId": id, "value": 1]),
+            ("setCropAreaMethod", ["captureId": id, "cropRect": "bad"]),
+        ]
+        for (method, values) in invalid {
+            let failure = call(plugin, method, values) as? FlutterError
+            XCTAssertEqual(failure?.code, MlKitPluginError.invalidArguments.rawValue)
+            XCTAssertEqual(failure?.message, MlKitPluginError.invalidArguments.localizedDescription)
+        }
+        XCTAssertNil(camera.zoomRatio)
+        XCTAssertNil(camera.torchEnabled)
+        XCTAssertNil(camera.cropRect)
+    }
+
+    func testZoomFailurePreservesTheDeviceError() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        camera.error = CameraError(message: "Failed to set camera zoom ratio to 2.5", viewId: 42)
+        let failure = call(plugin, "setZoomRatio", ["captureId": id, "value": 2.5]) as? FlutterError
+        XCTAssertEqual(failure?.code, "9")
+        XCTAssertEqual(failure?.message, "Failed to set camera zoom ratio to 2.5")
+        XCTAssertNil(camera.zoomRatio)
+    }
+
+    func testCancelScanDetachesTheRecognitionHandler() {
+        let camera = PluginTestCamera()
+        let analyzer = PluginTestAnalyzer()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera, analyzer: analyzer)
+        let id = capture(plugin, viewId: 42)
+        XCTAssertNil(call(plugin, "startScan", ["captureId": id, "subscriptionId": "active", "delay": 0]))
+        XCTAssertNotNil(analyzer.subscription)
+        XCTAssertNil(call(plugin, "cancelScan", ["captureId": id]))
+        XCTAssertNil(analyzer.subscription)
+        XCTAssertNil(camera.recognitionHandler)
+    }
+
+    func testScanDelayUpdatesAnActiveScan() {
+        let analyzer = PluginTestAnalyzer()
+        let plugin = makePlugin(RecordingTextureRegistry(), analyzer: analyzer)
+        let id = capture(plugin, viewId: 42)
+        XCTAssertNil(call(plugin, "startScan", ["captureId": id, "subscriptionId": "active", "delay": 100]))
+        XCTAssertNil(call(plugin, "setScanDelay", ["captureId": id, "delay": 300]))
+        XCTAssertEqual(analyzer.delays.last, 300)
+    }
+
+    func testFractionalDelayLeavesTheCurrentScanUnchanged() {
+        let analyzer = PluginTestAnalyzer()
+        let plugin = makePlugin(RecordingTextureRegistry(), analyzer: analyzer)
+        let id = capture(plugin, viewId: 42)
+        XCTAssertNil(call(plugin, "startScan", ["captureId": id, "subscriptionId": "active", "delay": 100]))
+        let failure = call(plugin, "setScanDelay", ["captureId": id, "delay": 0.5]) as? FlutterError
+        XCTAssertEqual(failure?.code, MlKitPluginError.invalidArguments.rawValue)
+        XCTAssertEqual(analyzer.delays.last, 100)
+    }
+
+    // MARK: - Batched camera settings
+
+    func testBatchAppliesAllSuppliedSettingsWithOneReply() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        XCTAssertNil(call(plugin, "updateCameraSettings", [
+            "captureId": id, "zoomRatio": 2.5, "torchEnabled": true, "cropRect": ["scaleWidth": 0.5],
+        ]))
+        XCTAssertEqual(camera.zoomRatio, 2.5)
+        XCTAssertEqual(camera.torchEnabled, true)
+        XCTAssertEqual(camera.cropRect?.scaleWidth, 0.5)
+    }
+
+    func testBatchAppliesFalseWithoutChangingOmittedControls() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        XCTAssertNil(call(plugin, "updateCameraSettings", ["captureId": id, "torchEnabled": false]))
+        XCTAssertEqual(camera.torchEnabled, false)
+        XCTAssertNil(camera.zoomRatio)
+        XCTAssertNil(camera.cropRect)
+    }
+
+    func testMalformedBatchDoesNotApplyAnySettings() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        let invalid: [[String: Any]] = [
+            ["zoomRatio": 2.0, "torchEnabled": 1], ["zoomRatio": 2.0, "cropRect": "bad"],
+            ["zoomRatio": "2.0"], ["zoomRatio": Double.nan], ["zoomRatio": true],
+            ["torchEnabled": NSNull()], ["cropRect": NSNull()],
+        ]
+        for var arguments in invalid {
+            arguments["captureId"] = id
+            let failure = call(plugin, "updateCameraSettings", arguments) as? FlutterError
+            XCTAssertEqual(failure?.code, MlKitPluginError.invalidArguments.rawValue)
+            XCTAssertNil(camera.zoomRatio)
+            XCTAssertNil(camera.torchEnabled)
+            XCTAssertNil(camera.cropRect)
+        }
+    }
+
+    func testZoomFailureStopsRemainingBatchControls() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        camera.error = CameraError(message: "Failed to set camera zoom ratio to 2.0", viewId: 42)
+        let failure = call(plugin, "updateCameraSettings", ["captureId": id, "zoomRatio": 2.0, "torchEnabled": true]) as? FlutterError
+        XCTAssertEqual(failure?.code, "9")
+        XCTAssertEqual(failure?.message, "Failed to set camera zoom ratio to 2.0")
+        XCTAssertNil(camera.zoomRatio)
+        XCTAssertNil(camera.torchEnabled)
+    }
+
     private func call(_ plugin: SwiftMlkitScannerPlugin, _ method: String, _ arguments: [String: Any] = [:]) -> Any? {
         var value: Any?; var replies = 0
         plugin.handle(FlutterMethodCall(methodName: method, arguments: arguments)) { value = $0; replies += 1 }
@@ -286,12 +444,10 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
 }
 private final class TestBinaryMessenger: NSObject, FlutterBinaryMessenger {
     var calls: [FlutterMethodCall] = []
-    var onSend: (() -> Void)?
 
     func send(onChannel channel: String, message: Data?) {
         if let message = message {
             calls.append(FlutterStandardMethodCodec.sharedInstance().decodeMethodCall(message))
-            onSend?()
         }
     }
 
@@ -304,6 +460,10 @@ private final class TestBinaryMessenger: NSObject, FlutterBinaryMessenger {
 }
 
 private final class PluginTestCamera: CameraPreviewing {
+    var zoomRatio: Double?
+    var torchEnabled: Bool?
+    var cropRect: CropRect?
+    var error: Error?
     var initializations = 0
     var geometries: [CGSize] = []
     var holdResume = false
@@ -315,15 +475,18 @@ private final class PluginTestCamera: CameraPreviewing {
 
     func initCamera(_ camera: CameraData, completion: @escaping (Error?) -> Void) { initializations += 1; isInitialized = true; completion(nil) }
     func prepare(_ settings: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void) { geometries.append(geometry); completion(nil) }
-    func cancelPendingStart(completion: @escaping () -> Void) { completion() }
+    func cancelPendingStart() {}
     func setCamera(_ cameraData: CameraData) throws {}
-    func setFlash(_ enabled: Bool) throws { isTorchActive = enabled }
+    func setFlash(_ enabled: Bool) throws { torchEnabled = enabled; isTorchActive = enabled }
     func resetFocus() {}
     func focus(locked: Bool) throws {}
     func resumeCamera(completion: @escaping (Error?) -> Void) { if holdResume { pendingResume = completion } else { completion(nil) } }
     func pauseCamera(completion: @escaping () -> Void) { completion() }
-    func setZoomRatio(_ value: Double) throws {}
-    func setCropArea(_ cropRect: CropRect) {}
+    func setZoomRatio(_ value: Double) throws {
+        if let error = error { throw error }
+        zoomRatio = value
+    }
+    func setCropArea(_ cropRect: CropRect) { self.cropRect = cropRect }
     func updateGeometry(_ size: CGSize) { geometries.append(size) }
     func dispose(completion: @escaping () -> Void) { completion() }
 }
@@ -331,7 +494,9 @@ private final class PluginTestCamera: CameraPreviewing {
 private final class PluginTestAnalyzer: BarcodeAnalyzing {
     var subscription: ScanResultSubscription?
 
-    func setDelay(delay: Int) {}
+    private(set) var delays: [Int] = []
+
+    func setDelay(delay: Int) { delays.append(delay) }
     func updateCropRect(cropRect: CropRect) {}
     func subscribe(_ onResult: @escaping (ScannerBarcode) -> Void) -> ScanResultSubscription {
         unsubscribe()

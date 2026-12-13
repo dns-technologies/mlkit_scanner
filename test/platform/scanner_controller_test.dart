@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/models/ios_camera.dart';
@@ -8,18 +9,21 @@ import 'package:mlkit_scanner/models/ios_camera_position.dart';
 import 'package:mlkit_scanner/models/ios_camera_type.dart';
 import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
+import 'package:mlkit_scanner/platform/scanner_consumer.dart';
 import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 
 import '../support/runtime_harness.dart';
 
-void main() {
+void main() => group('$BarcodeScannerController', _controllerTests);
+
+void _controllerTests() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late RuntimeHarness harness;
   late BarcodeScannerController controller;
   setUp(() {
     harness = RuntimeHarness();
-    controller = harness.controller(17);
+    controller = harness.controller();
   });
   tearDown(() async {
     debugDefaultTargetPlatformOverride = null;
@@ -27,6 +31,20 @@ void main() {
   });
 
   group('runtime facade', () {
+    test('each controller has a distinct ID that stays stable across captures', () async {
+      final other = harness.controller();
+      final id = controller.id;
+      expect(other.id, isNot(id));
+
+      await controller.capture();
+      await other.capture();
+      await controller.capture();
+
+      final captures = harness.calls.where((call) => call.method == 'capture');
+      expect(captures.map((call) => (call.arguments as Map)['viewId']), [id, other.id, id]);
+      expect(controller.id, id);
+    });
+
     test('all operations stay with the injected runtime when the default changes', () async {
       final replacement = ScannerRuntime(MlKitChannel());
       ScannerRuntime.instance = replacement;
@@ -34,10 +52,10 @@ void main() {
         ScannerRuntime.instance = harness.runtime;
         await replacement.dispose();
       });
-      final scanner = BarcodeScannerController(viewId: 42, runtime: harness.runtime);
+      final scanner = BarcodeScannerController();
       harness.controllers.add(scanner);
 
-      await scanner.initialize();
+      scanner.initialize(runtime: harness.runtime);
       scanner.updateGeometry(const Size(400, 800));
       await scanner.capture();
       scanner.applyConfiguration(const ScannerConfiguration(zoomRatio: 3, torchEnabled: true));
@@ -62,30 +80,28 @@ void main() {
       expect(harness.methods, isNot(contains('unregisterScanner')));
     });
 
-    test('initialization is local and repeated calls share completion', () async {
-      final scanner = BarcodeScannerController(
-        viewId: 42,
-        runtime: harness.runtime,
-        configuration: const ScannerConfiguration(cameraPaused: true),
-      );
+    test('repeated local registration preserves the measured preview geometry', () async {
+      final scanner = BarcodeScannerController();
       harness.controllers.add(scanner);
 
-      final initialization = scanner.initialize();
-      expect(scanner.initialize(), same(initialization));
-      await initialization;
+      scanner.initialize();
+      scanner.updateGeometry(const Size(320, 480));
+      scanner.initialize();
+      expect(harness.calls, isEmpty);
+
       await scanner.capture();
 
-      expect(harness.calls, isEmpty);
+      final arguments = harness.calls.singleWhere((call) => call.method == 'capture').arguments as Map;
+      expect(arguments['geometry'], {'width': 320, 'height': 480});
       expect(harness.errors, isEmpty);
     });
 
     test('disposal after initialization prevents a later capture', () async {
-      final scanner = BarcodeScannerController(viewId: 42, runtime: harness.runtime);
+      final scanner = BarcodeScannerController();
       harness.controllers.add(scanner);
-      final initialization = scanner.initialize();
+      scanner.initialize();
 
       scanner.dispose();
-      await initialization;
       await scanner.capture();
 
       expect(scanner.isDisposed, isTrue);
@@ -95,11 +111,23 @@ void main() {
   });
 
   group('configuration', () {
+    test('invalid settings supplied before registration block the first capture', () async {
+      final scanner = BarcodeScannerController();
+      harness.controllers.add(scanner);
+      scanner.applyConfiguration(const ScannerConfiguration(zoomRatio: 0));
+      scanner.initialize();
+      expect(scanner.canStartCapture, isFalse);
+
+      await scanner.capture();
+
+      expect(harness.errors.single.exception, isArgumentError);
+      expect(harness.calls, isEmpty);
+    });
+
     test('retains a complete immutable snapshot without an active session', () {
       final initial = controller.configuration;
       const next = ScannerConfiguration(zoomRatio: 3, torchEnabled: true, scanEnabled: true, scanDelay: 250);
-      controller.applyConfiguration(next);
-      expect(controller.viewId, 17);
+      expect(controller.applyConfiguration(next), isTrue);
       expect(controller.configuration, same(next));
       expect(initial.zoomRatio, 1);
       expect(initial.torchEnabled, isFalse);
@@ -107,7 +135,7 @@ void main() {
 
     test('equivalent settings preserve snapshot identity', () {
       final initial = controller.configuration;
-      controller.applyConfiguration(const ScannerConfiguration(cropRect: CropRect()));
+      expect(controller.applyConfiguration(const ScannerConfiguration(cropRect: CropRect())), isFalse);
       expect(controller.configuration, same(initial));
     });
 
@@ -121,16 +149,21 @@ void main() {
       );
       controller.applyConfiguration(const ScannerConfiguration());
       expect(controller.configuration.cropRect, isNull);
+      expect(controller.cropRect, const CropRect());
       expect(controller.configuration.iosCamera, isNull);
     });
 
-    test('invalid settings reject the whole snapshot without partial updates', () {
+    test('invalid settings reject the whole snapshot without partial updates', () async {
       final original = controller.configuration;
       for (final delay in [-1, 0x80000000]) {
-        expect(() => controller.applyConfiguration(ScannerConfiguration(zoomRatio: 3, scanDelay: delay)), throwsRangeError);
+        controller.applyConfiguration(ScannerConfiguration(zoomRatio: 3, scanDelay: delay));
+        await RuntimeHarness.flush();
+        expect(harness.errors.removeLast().exception, isA<RangeError>());
       }
       for (final zoom in [0.0, -1.0, double.nan, double.infinity]) {
-        expect(() => controller.applyConfiguration(ScannerConfiguration(zoomRatio: zoom, torchEnabled: true)), throwsArgumentError);
+        controller.applyConfiguration(ScannerConfiguration(zoomRatio: zoom, torchEnabled: true));
+        await RuntimeHarness.flush();
+        expect(harness.errors.removeLast().exception, isArgumentError);
       }
       for (final crop in [
         const CropRect(scaleWidth: 0),
@@ -140,9 +173,74 @@ void main() {
         const CropRect(offsetX: double.nan),
         const CropRect(offsetY: double.infinity),
       ]) {
-        expect(() => controller.applyConfiguration(ScannerConfiguration(cropRect: crop, torchEnabled: true)), throwsArgumentError);
+        controller.applyConfiguration(ScannerConfiguration(cropRect: crop, torchEnabled: true));
+        await RuntimeHarness.flush();
+        expect(harness.errors.removeLast().exception, isArgumentError);
       }
       expect(controller.configuration, same(original));
+    });
+
+    test('repeated invalid input reports once and blocks capture until corrected', () async {
+      final errors = <Object>[];
+      final scanner = BarcodeScannerController(onError: (error, stack) => errors.add(error));
+      harness.controllers.add(scanner);
+      scanner.initialize();
+
+      for (var i = 0; i < 2; i++) {
+        expect(scanner.applyConfiguration(const ScannerConfiguration(zoomRatio: double.nan)), isFalse);
+        await harness.runtime.capture(scanner);
+      }
+      expect(errors, [isArgumentError]);
+      expect(harness.calls, isEmpty);
+      expect(harness.errors, isEmpty);
+
+      expect(scanner.applyConfiguration(const ScannerConfiguration()), isTrue);
+      await scanner.capture();
+      expect(scanner.isCurrent, isTrue);
+      expect(harness.methods.where((method) => method == 'capture'), hasLength(1));
+    });
+
+    test('invalid input preserves recognition on the current capture but blocks a new one', () async {
+      const current = ScannerConfiguration(scanEnabled: true, zoomRatio: 2);
+      controller.applyConfiguration(current);
+      await controller.capture();
+      harness.calls.clear();
+
+      controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 0));
+      expect(controller.configuration, same(current));
+      await RuntimeHarness.flush();
+      expect(harness.errors.single.exception, isArgumentError);
+      controller.setForeground(false);
+      await RuntimeHarness.flush();
+      controller.setForeground(true);
+      await RuntimeHarness.flush();
+      expect(harness.methods, ['cancelScan', 'startScan']);
+
+      await controller.release();
+      harness.calls.clear();
+      await controller.capture();
+      expect(controller.isCurrent, isFalse);
+      expect(harness.calls, isEmpty);
+
+      controller.applyConfiguration(current);
+      await controller.capture();
+      final capture = harness.calls.singleWhere((call) => call.method == 'capture');
+      expect(capture.arguments, containsPair('configuration', current.toCaptureArguments()));
+    });
+
+    test('a validation error cannot clear a native rejection of the last valid settings', () async {
+      const rejected = ScannerConfiguration(zoomRatio: 20);
+      controller.applyConfiguration(rejected);
+      controller.rejectConfiguration(rejected, ZoomUnavailableException());
+      controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 0));
+      controller.applyConfiguration(rejected);
+      await controller.capture();
+
+      expect(harness.errors.single.exception, isArgumentError);
+      expect(harness.calls, isEmpty);
+      controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 2));
+      await controller.capture();
+      expect(controller.isCurrent, isTrue);
     });
 
     test('delay boundary values are accepted', () {
@@ -153,13 +251,15 @@ void main() {
       expect(controller.configuration.scanEnabled, isTrue);
     });
 
-    test('camera selection is accepted only on iOS', () {
+    test('camera selection is accepted only on iOS', () async {
       const configuration = ScannerConfiguration(
         iosCamera: IosCamera(position: IosCameraPosition.back, type: IosCameraType.builtInWideAngleCamera),
       );
       final original = controller.configuration;
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      expect(() => controller.applyConfiguration(configuration), throwsUnsupportedError);
+      controller.applyConfiguration(configuration);
+      await RuntimeHarness.flush();
+      expect(harness.errors.single.exception, isA<UnsupportedError>());
       expect(controller.configuration, same(original));
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       controller.applyConfiguration(configuration);
@@ -167,7 +267,105 @@ void main() {
     });
   });
 
+  group('error delivery', () {
+    for (final method in ['capture', 'release', 'pauseCameraMethod']) {
+      test('a failed $method command reports once through the controller', () async {
+        final errors = <Object>[];
+        final scanner = BarcodeScannerController(onError: (error, stack) => errors.add(error));
+        harness.controllers.add(scanner);
+        scanner.initialize();
+        harness.handler = (call) async {
+          if (call.method == method) throw PlatformException(code: method);
+          return null;
+        };
+
+        await scanner.capture();
+        if (method == 'release') await scanner.release();
+        if (method == 'pauseCameraMethod') await scanner.suspend();
+
+        expect((errors.single as PlatformException).code, method);
+        expect(scanner.isCurrent, isFalse);
+        expect(harness.errors, isEmpty);
+      });
+    }
+
+    test('a synchronous settings failure is delivered after the update returns', () async {
+      final runtime = _FailingSettingsRuntime();
+      addTearDown(runtime.dispose);
+      final errors = <Object>[];
+      final scanner = BarcodeScannerController(onError: (error, stack) => errors.add(error));
+      addTearDown(scanner.dispose);
+      scanner.initialize(runtime: runtime);
+
+      scanner.setForeground(false);
+      expect(errors, isEmpty);
+      await RuntimeHarness.flush();
+
+      expect(errors, [same(runtime.failure)]);
+      expect(harness.errors, isEmpty);
+    });
+
+    test('disposing before delivery drops queued errors and ignores subsequent ones', () async {
+      final errors = <Object>[];
+      final scanner = BarcodeScannerController(onError: (error, stack) => errors.add(error));
+      harness.controllers.add(scanner);
+      scanner.initialize();
+
+      scanner.applyConfiguration(const ScannerConfiguration(zoomRatio: 0));
+      scanner.dispose();
+      await scanner.reportError(StateError('late'), StackTrace.current);
+
+      expect(errors, isEmpty);
+      expect(harness.errors, isEmpty);
+    });
+
+    test('unhandled errors reach Flutter asynchronously with their original stack', () async {
+      final error = StateError('failed');
+      final stack = StackTrace.current;
+
+      final delivery = controller.reportError(error, stack);
+      expect(harness.errors, isEmpty);
+      await delivery;
+
+      expect(harness.errors.single.exception, same(error));
+      expect(harness.errors.single.stack, same(stack));
+    });
+  });
+
   group('visibility and lifetime', () {
+    test('a covered scanner keeps its preview but cannot scan, focus or take over another capture', () async {
+      controller.applyConfiguration(const ScannerConfiguration(scanEnabled: true));
+      await controller.capture();
+      expect(controller.isScanning, isTrue);
+      expect(controller.canFocus, isTrue);
+
+      controller.setForeground(false);
+      expect(controller.previewPaused, isFalse);
+      expect(controller.isScanning, isFalse);
+      expect(controller.canFocus, isFalse);
+      await controller.focus(locked: true);
+      expect(harness.methods, isNot(contains('focus')));
+
+      final other = harness.controller();
+      await other.capture();
+      await controller.capture();
+      expect(controller.previewPaused, isTrue);
+      expect(other.isCurrent, isTrue);
+    });
+
+    test('a manual pause freezes the preview and allows focus until capture is released', () async {
+      controller.applyConfiguration(const ScannerConfiguration(scanEnabled: true));
+      await controller.capture();
+      controller.applyConfiguration(const ScannerConfiguration(scanEnabled: true, cameraPaused: true));
+      expect(controller.previewPaused, isTrue);
+      expect(controller.isScanning, isFalse);
+      expect(controller.canFocus, isTrue);
+
+      await controller.release();
+      expect(controller.canFocus, isFalse);
+      expect(controller.previewPaused, isTrue);
+    });
+
     test('foreground suppresses recognition without losing the widget intent', () {
       const settings = ScannerConfiguration(scanEnabled: true, scanDelay: 100);
       controller.applyConfiguration(settings);
@@ -190,7 +388,7 @@ void main() {
     test('disposal preserves settings and suppresses further callbacks', () {
       final scans = <Barcode>[];
       final torches = <bool>[];
-      controller = harness.controller(18, onScan: scans.add, onTorchChanged: torches.add);
+      controller = harness.controller(onScan: scans.add, onTorchChanged: torches.add);
       final barcode = Barcode.fromJson({'raw_value': 'test', 'format': 256, 'value_type': 7});
       controller.addScanResult(barcode);
       controller.addTorchState(true);
@@ -205,4 +403,14 @@ void main() {
       expect(torches, [true]);
     });
   });
+}
+
+/// Simulates an immediate failure while accepting new settings.
+class _FailingSettingsRuntime extends ScannerRuntime {
+  _FailingSettingsRuntime() : super(MlKitChannel());
+
+  final failure = StateError('Failed to schedule settings update');
+
+  @override
+  void configurationChanged(ScannerConsumer consumer) => throw failure;
 }

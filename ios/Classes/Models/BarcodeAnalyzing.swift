@@ -1,12 +1,12 @@
 /// Configurable barcode recognition with subscription-scoped frame delivery.
 protocol BarcodeAnalyzing: AnyObject {
-    /// Updates the cooldown after successful recognition.
+    /// Sets the cooldown in milliseconds after a successful recognition.
     func setDelay(delay: Int)
 
     /// Updates the normalized area analyzed in future frames.
     func updateCropRect(cropRect: CropRect)
 
-    /// Creates a result subscription and revokes the previous one.
+    /// Replaces the current result subscription. The callback receives barcodes on the main thread.
     func subscribe(_ onResult: @escaping (ScannerBarcode) -> Void) -> ScanResultSubscription
 
     /// Creates a frame receiver bound to the supplied result subscription.

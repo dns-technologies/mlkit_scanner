@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
+import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
+import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 import 'package:mlkit_scanner/src/widgets/frozen_preview.dart';
+import 'package:mlkit_scanner/widgets/camera_preview.dart';
 import 'package:mlkit_scanner/widgets/scanner_overlay.dart';
 import '../support/runtime_harness.dart';
 
@@ -53,7 +56,7 @@ void _scannerTests() {
       for (final state in ['paused', 'starting', 'streaming']) {
         await h.send(
           MethodCall('onPreviewState', {
-            'subscriptionId': 'preview',
+            'subscriptionId': h.previewId,
             'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 0, 'mirrored': false, 'state': state},
           }),
         );
@@ -82,8 +85,8 @@ void _scannerTests() {
       await tester.pumpWidget(MaterialApp(navigatorKey: navigator, home: Scaffold(body: scanner(key: firstKey))));
       await tester.pump();
       await h.send(
-        const MethodCall('onPreviewState', {
-          'subscriptionId': 'preview',
+        MethodCall('onPreviewState', {
+          'subscriptionId': h.previewId,
           'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 90, 'mirrored': false, 'state': 'streaming'},
         }),
       );
@@ -139,8 +142,8 @@ void _scannerTests() {
       await tester.pumpWidget(MaterialApp(navigatorKey: navigator, home: Scaffold(body: scanner())));
       await tester.pump();
       await h.send(
-        const MethodCall('onPreviewState', {
-          'subscriptionId': 'preview',
+        MethodCall('onPreviewState', {
+          'subscriptionId': h.previewId,
           'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 0, 'mirrored': false, 'state': 'paused'},
         }),
       );
@@ -190,8 +193,8 @@ void _scannerTests() {
         await tester.pumpWidget(MaterialApp(navigatorKey: navigator, home: Scaffold(body: scanner())));
         await tester.pump();
         await h.send(
-          const MethodCall('onPreviewState', {
-            'subscriptionId': 'preview',
+          MethodCall('onPreviewState', {
+            'subscriptionId': h.previewId,
             'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 0, 'mirrored': false, 'state': 'streaming'},
           }),
         );
@@ -233,7 +236,7 @@ void _scannerTests() {
       await tester.pump();
       Future<void> showFrame(int textureId) => h.send(
         MethodCall('onPreviewState', {
-          'subscriptionId': 'preview',
+          'subscriptionId': h.previewId,
           'description': {
             'textureId': textureId,
             'width': 1280,
@@ -297,7 +300,7 @@ void _scannerTests() {
     });
 
     Widget page({
-      Object? sessionId,
+      Key? key,
       double zoom = 1,
       bool flash = false,
       CropRect? crop,
@@ -313,7 +316,7 @@ void _scannerTests() {
         width: 300,
         height: 400,
         child: BarcodeScanner(
-          sessionId: sessionId,
+          key: key,
           zoomRatio: zoom,
           flashEnabled: flash,
           cropRect: crop,
@@ -554,13 +557,80 @@ void _scannerTests() {
       await close(tester);
     });
 
-    testWidgets('correcting invalid initial settings starts the existing widget', (tester) async {
+    testWidgets('invalid input keeps the accepted crop, live preview and recognition indicator', (tester) async {
+      const crop = CropRect(scaleWidth: .5);
+      final errors = <Object>[];
+      await tester.pumpWidget(page(crop: crop, scanning: true, onError: errors.add));
+      await tester.pump();
+
+      await tester.pumpWidget(page(paused: true, delay: -1, onError: errors.add));
+      await tester.pump();
+
+      final overlay = tester.widget<ScannerOverlay>(find.byType(ScannerOverlay));
+      expect(errors, [isA<RangeError>()]);
+      expect(overlay.crop, same(crop));
+      expect(overlay.scanning, isTrue);
+      expect(overlay.focusEnabled, isTrue);
+      expect(tester.widget<CameraPreview>(find.byType(CameraPreview)).paused, isFalse);
+      await close(tester);
+    });
+
+    testWidgets('a failed capture leaves the scanning indicator and focus disabled', (tester) async {
+      final errors = <Object>[];
+      harness.handler = (call) async {
+        if (call.method == 'capture') throw PlatformException(code: 'camera');
+        return null;
+      };
+      await tester.pumpWidget(page(scanning: true, onError: errors.add));
+      await tester.pump();
+
+      final overlay = tester.widget<ScannerOverlay>(find.byType(ScannerOverlay));
+      expect(errors, hasLength(1));
+      expect(overlay.scanning, isFalse);
+      expect(overlay.focusEnabled, isFalse);
+      expect(tester.widget<CameraPreview>(find.byType(CameraPreview)).paused, isTrue);
+      await close(tester);
+    });
+
+    testWidgets('rebuilding with the same NaN settings reports one error and never starts the camera', (tester) async {
+      final errors = <Object>[];
+      for (var i = 0; i < 3; i++) {
+        await tester.pumpWidget(page(zoom: double.nan, onError: errors.add));
+      }
+      expect(errors, [isArgumentError]);
+      expect(harness.calls, isEmpty);
+      await close(tester);
+    });
+
+    testWidgets('a native zoom rejection survives visibility changes until settings change', (tester) async {
+      final errors = <Object>[];
+      harness.handler = (call) async {
+        if (call.method == 'capture') throw PlatformException(code: '6');
+        return null;
+      };
+      await tester.pumpWidget(page(zoom: 20, onError: errors.add));
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(errors, [isA<ZoomUnavailableException>()]);
+      expect(harness.methods.where((method) => method == 'capture'), hasLength(1));
+
+      harness.handler = null;
+      await tester.pumpWidget(page(zoom: 2, onError: errors.add));
+      await tester.pump();
+      expect(harness.methods.where((method) => method == 'capture'), hasLength(2));
+      await close(tester);
+    });
+
+    testWidgets('correcting invalid initial settings to defaults starts the existing widget', (tester) async {
       final errors = <Object>[];
       await tester.pumpWidget(page(zoom: 0, onError: errors.add));
       await tester.pump();
       expect(errors, hasLength(1));
       expect(harness.methods, isNot(contains('capture')));
-      await tester.pumpWidget(page(zoom: 2, onError: errors.add));
+      await tester.pumpWidget(page(onError: errors.add));
       await tester.pump();
       expect(harness.methods, contains('capture'));
       expect(harness.methods, isNot(contains('registerScanner')));
@@ -600,6 +670,30 @@ void _scannerTests() {
       debugDefaultTargetPlatformOverride = null;
     });
 
+    testWidgets('failed registration reports once and a new session can start', (tester) async {
+      final errors = <Object>[];
+      final closed = ScannerRuntime(MlKitChannel());
+      await closed.dispose();
+      ScannerRuntime.instance = closed;
+      harness.calls.clear();
+
+      await tester.pumpWidget(page(key: const ValueKey(0), onError: errors.add));
+      await tester.pumpWidget(page(key: const ValueKey(0), zoom: 2, onError: errors.add));
+      expect(errors, [isA<StateError>()]);
+      expect(harness.errors, isEmpty);
+      expect(harness.calls, isEmpty);
+      expect(blackPlaceholder, findsOneWidget);
+
+      ScannerRuntime.instance = harness.runtime;
+      await tester.pumpWidget(page(key: const ValueKey(1), zoom: 2, onError: errors.add));
+      await tester.pump();
+      final capture = harness.calls.singleWhere((call) => call.method == 'capture');
+      expect((capture.arguments as Map)['configuration'], containsPair('zoomRatio', 2.0));
+      expect(errors, hasLength(1));
+      expect(harness.errors, isEmpty);
+      await close(tester);
+    });
+
     testWidgets('unchanged rebuild after startup failure does not retry automatically', (tester) async {
       final errors = <Object>[];
       harness.handler = (call) async {
@@ -619,21 +713,21 @@ void _scannerTests() {
       await close(tester);
     });
 
-    testWidgets('changing sessionId retries startup after an error with the current settings', (tester) async {
+    testWidgets('changing the key retries startup after an error with the current settings', (tester) async {
       final errors = <Object>[];
       final values = <Barcode>[];
       harness.handler = (call) async {
         if (call.method == 'capture') throw PlatformException(code: 'camera');
         return null;
       };
-      await tester.pumpWidget(page(sessionId: 0, onError: errors.add));
+      await tester.pumpWidget(page(key: const ValueKey(0), onError: errors.add));
       await tester.pump();
       expect(errors, hasLength(1));
       harness.handler = null;
       harness.calls.clear();
 
       await tester.pumpWidget(
-        page(sessionId: 1, zoom: 2, flash: true, scanning: true, delay: 150, onError: errors.add, onScan: values.add),
+        page(key: const ValueKey(1), zoom: 2, flash: true, scanning: true, delay: 150, onError: errors.add, onScan: values.add),
       );
       await tester.pump();
 
@@ -648,12 +742,12 @@ void _scannerTests() {
       await close(tester);
     });
 
-    testWidgets('equal session IDs preserve the session when settings change', (tester) async {
-      await tester.pumpWidget(page(sessionId: ValueKey('test-session')));
+    testWidgets('equal keys preserve the session when settings change', (tester) async {
+      await tester.pumpWidget(page(key: ValueKey('test-session')));
       await tester.pump();
       harness.calls.clear();
 
-      await tester.pumpWidget(page(sessionId: ValueKey('test-session'), zoom: 2));
+      await tester.pumpWidget(page(key: ValueKey('test-session'), zoom: 2));
       await tester.pump();
 
       expect(harness.methods, ['updateCameraSettings']);
@@ -663,17 +757,17 @@ void _scannerTests() {
 
     testWidgets('a new session waits for invalid settings to be corrected', (tester) async {
       final errors = <Object>[];
-      await tester.pumpWidget(page(sessionId: 0, zoom: 2));
+      await tester.pumpWidget(page(key: const ValueKey(0), zoom: 2));
       await tester.pump();
       harness.calls.clear();
 
-      await tester.pumpWidget(page(sessionId: 1, zoom: 0, onError: errors.add));
+      await tester.pumpWidget(page(key: const ValueKey(1), zoom: 0, onError: errors.add));
       await tester.pump();
 
       expect(errors, [isArgumentError]);
       expect(harness.methods, isNot(contains('capture')));
 
-      await tester.pumpWidget(page(sessionId: 1, zoom: 3, onError: errors.add));
+      await tester.pumpWidget(page(key: const ValueKey(1), zoom: 3, onError: errors.add));
       await tester.pump();
 
       final capture = harness.calls.singleWhere((call) => call.method == 'capture');
@@ -683,40 +777,48 @@ void _scannerTests() {
       await close(tester);
     });
 
-    testWidgets('changing sessionId while paused clears the old frame and waits for resume', (tester) async {
-      await tester.pumpWidget(page(sessionId: 0));
-      await tester.pump();
-      await harness.send(
-        const MethodCall('onPreviewState', {
-          'subscriptionId': 'preview',
-          'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 0, 'mirrored': false, 'state': 'streaming'},
-        }),
-      );
-      await tester.pump();
-      await tester.pumpWidget(page(sessionId: 0, paused: true));
-      await tester.pump();
-      expect(find.byType(RawImage), findsOneWidget);
-      harness.calls.clear();
+    for (final wasPaused in [false, true]) {
+      testWidgets('a new key starts paused without the previous ${wasPaused ? 'frozen' : 'live'} frame', (tester) async {
+        await tester.pumpWidget(page(key: const ValueKey(0)));
+        await tester.pump();
+        await harness.send(
+          MethodCall('onPreviewState', {
+            'subscriptionId': harness.previewId,
+            'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 0, 'mirrored': false, 'state': 'streaming'},
+          }),
+        );
+        await tester.pump();
+        expect(find.byType(Texture), findsOneWidget);
+        if (wasPaused) {
+          await tester.pumpWidget(page(key: const ValueKey(0), paused: true));
+          await tester.pump();
+          expect(find.byType(RawImage), findsOneWidget);
+        }
+        harness.calls.clear();
 
-      await tester.pumpWidget(page(sessionId: 1, paused: true, zoom: 3));
-      await tester.pump();
+        await tester.pumpWidget(page(key: const ValueKey(1), paused: true));
+        await tester.pumpWidget(page(key: const ValueKey(1), paused: true, zoom: 3));
+        await tester.pump();
 
-      expect(find.byType(RawImage), findsNothing);
-      expect(harness.methods, isNot(contains('capture')));
+        expect(find.byType(RawImage), findsNothing);
+        expect(find.byType(Texture), findsNothing);
+        expect(blackPlaceholder, findsOneWidget);
+        expect(harness.methods, ['release']);
 
-      await tester.pumpWidget(page(sessionId: 1, zoom: 3));
-      await tester.pump();
+        await tester.pumpWidget(page(key: const ValueKey(1), zoom: 3));
+        await tester.pump();
 
-      final capture = harness.calls.singleWhere((call) => call.method == 'capture');
-      expect((capture.arguments as Map)['configuration'], containsPair('zoomRatio', 3.0));
-      expect(harness.errors, isEmpty);
-      await close(tester);
-    });
+        final capture = harness.calls.singleWhere((call) => call.method == 'capture');
+        expect((capture.arguments as Map)['configuration'], containsPair('zoomRatio', 3.0));
+        expect(harness.errors, isEmpty);
+        await close(tester);
+      });
+    }
 
-    testWidgets('changing sessionId drops events from previous sessions, including a null session ID', (tester) async {
+    testWidgets('changing the key drops events from previous sessions, including a null key', (tester) async {
       final values = <Barcode>[];
-      for (final sessionId in [null, 'test-session', null]) {
-        await tester.pumpWidget(page(sessionId: sessionId, scanning: true, onScan: values.add));
+      for (final key in const [null, ValueKey('test-session'), null]) {
+        await tester.pumpWidget(page(key: key, scanning: true, onScan: values.add));
         await tester.pump();
       }
 
@@ -739,12 +841,12 @@ void _scannerTests() {
         if (call.method == 'capture') await start.future;
         return null;
       };
-      await tester.pumpWidget(page(sessionId: 0, onError: errors.add));
+      await tester.pumpWidget(page(key: const ValueKey(0), onError: errors.add));
       await tester.pump();
       harness.handler = null;
       harness.calls.clear();
 
-      await tester.pumpWidget(page(sessionId: 1, onError: errors.add));
+      await tester.pumpWidget(page(key: const ValueKey(1), onError: errors.add));
       await tester.pump();
       expect(harness.methods.where((method) => method == 'capture'), hasLength(1));
       start.completeError(PlatformException(code: 'late'));
@@ -1169,8 +1271,8 @@ void _scannerTests() {
 
     Future<void> showPreview(WidgetTester tester) async {
       await harness.send(
-        const MethodCall('onPreviewState', {
-          'subscriptionId': 'preview',
+        MethodCall('onPreviewState', {
+          'subscriptionId': harness.previewId,
           'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 90, 'mirrored': false, 'state': 'streaming'},
         }),
       );
@@ -1307,8 +1409,8 @@ void _scannerTests() {
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(image));
       expect(blackPlaceholder, findsNothing);
       await harness.send(
-        const MethodCall('onPreviewState', {
-          'subscriptionId': 'preview',
+        MethodCall('onPreviewState', {
+          'subscriptionId': harness.previewId,
           'description': {'textureId': 88, 'width': 1280, 'height': 720, 'rotationDegrees': 90, 'mirrored': false, 'state': 'streaming'},
         }),
       );

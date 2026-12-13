@@ -1,5 +1,11 @@
 package com.dns_technologies.mlkit_scanner
 
+import io.flutter.plugin.common.MethodChannel
+import org.junit.Assert.assertTrue
+import org.mockito.ArgumentCaptor
+import org.mockito.Mockito.eq
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.verify
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
@@ -76,5 +82,52 @@ internal class PluginErrorTest {
         val error = PluginError.CameraError("Camera closed", cause = IllegalStateException("Camera closed"))
 
         assertEquals("Camera closed", error.channelMessage)
+    }
+
+    @Test
+    fun `typed plugin errors preserve their channel contract`() {
+        val result = mock(MethodChannel.Result::class.java)
+
+        result.fail(PluginError.InvalidArguments)
+
+        val stack = verifyError(result, PluginError.InvalidArguments)
+        assertTrue(stack.contains("PluginErrorTest"))
+    }
+
+    @Test
+    fun `unexpected exceptions are mapped to an actionable unknown error`() {
+        val result = mock(MethodChannel.Result::class.java)
+        val details = ArgumentCaptor.forClass(Map::class.java)
+
+        result.fail(IllegalStateException("broken"))
+
+        verify(result).error(
+            eq(PluginError.UnknownError.errorCode),
+            eq("broken"),
+            details.capture(),
+        )
+        assertEquals(setOf("stacktrace"), details.value.keys)
+        assertTrue((details.value["stacktrace"] as String).contains("PluginErrorTest"))
+    }
+
+    @Test
+    fun `camera failures include the operation and original message with the source stack`() {
+        val result = mock(MethodChannel.Result::class.java)
+        val cause = IllegalStateException("camera disconnected")
+        val error = PluginError.CameraError("Failed to focus camera", viewId = 42, cause = cause)
+
+        result.fail(error)
+
+        verify(result).error("9", "Failed to focus camera: camera disconnected", mapOf("stacktrace" to cause.stackTraceToString()))
+    }
+
+    @Test
+    fun `unknown failure without a message uses the generic description`() {
+        val result = mock(MethodChannel.Result::class.java)
+        val error = Exception()
+
+        result.fail(error)
+
+        verify(result).error("7", PluginError.UnknownError.message, mapOf("stacktrace" to error.stackTraceToString()))
     }
 }

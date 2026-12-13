@@ -12,25 +12,44 @@ import kotlinx.coroutines.Job
 /** Tracks cooldown for the current scan. Frame checks and completions must be serialized. */
 internal class FrameAnalysisGate(
     successfulScanPeriodMs: Int,
+    /** Monotonic clock in milliseconds for recognition and scene sampling deadlines. */
     private val currentTimeMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
+    /** Cooldown in milliseconds read at successful completion and adjustable from another thread. */
     private val successfulScanPeriodMs = AtomicInteger(successfulScanPeriodMs)
+    /** Scan whose cooldown and reference samples are currently valid. */
     private var scan: Job? = null
+    /** Earliest time for a regular recognition attempt on the monotonic clock. */
     private var nextAnalysisTimeMs = 0L
+    /** Earliest time to check whether the scene has changed during a cooldown. */
     private var nextSceneProbeMs = 0L
+    /** Luma samples from the most recent regularly scheduled frame admitted for analysis. */
     private val referenceSamples = ByteArray(LumaGrid.SAMPLE_COUNT)
+    /** Reusable buffer for comparing a candidate frame with the reference scene. */
     private val probeSamples = ByteArray(LumaGrid.SAMPLE_COUNT)
+    /** Signed sample positions from the previous weak change awaiting confirmation. */
     private val pendingWeakChanges = IntArray(WEAK_CHANGE_COUNT)
+    /** Signed sample positions from the current probe, with the sign indicating brightening or darkening. */
     private val currentWeakChanges = IntArray(WEAK_CHANGE_COUNT)
+    /** Whether a matching weak change on the next probe is sufficient for an early retry. */
     private var hasPendingWeakChange = false
+    /** Whether the current analysis is an early retry triggered by a scene change. */
     private var acceptedEarlyRetry = false
+    /** Whether the reference samples are valid for scene comparison. */
     private var hasReference = false
+    /** Crop used for the reference samples, or null for the full frame. */
     private var referenceCrop: Rect? = null
+    /** Reference frame width in pixels used to reject comparisons across resolution changes. */
     private var referenceWidth = 0
+    /** Reference frame height in pixels used to reject comparisons across resolution changes. */
     private var referenceHeight = 0
+    /** Reference orientation in degrees used to reject comparisons across rotations. */
     private var referenceRotation = 0
 
-    /** A new scan is immediately eligible, regardless of the previous scan's cooldown. */
+    /**
+     * Decides whether to analyze the frame and records the scene for possible retries.
+     * A new scan is immediately eligible regardless of the previous cooldown.
+     */
     fun acceptsFrame(scan: Job? = null, frame: CameraFrame? = null, cropRect: Rect? = null): Boolean {
         if (this.scan !== scan) {
             this.scan = scan
@@ -59,6 +78,7 @@ internal class FrameAnalysisGate(
         return sceneRetry
     }
 
+    /** Allows an early attempt after a scene change if enough time remains before the scheduled retry. */
     private fun acceptsSceneRetry(now: Long, lumaFrame: LumaSamplingFrame?, cropRect: Rect?): Boolean {
         if (!hasReference || now < nextSceneProbeMs) return false
         if (lumaFrame == null) {
@@ -86,7 +106,7 @@ internal class FrameAnalysisGate(
         successfulScanPeriodMs.set(periodMs)
     }
 
-    /** An empty early retry leaves the next scheduled attempt due at its original time. */
+    /** Updates the recognition deadline after an attempt. A failed early retry preserves the regular deadline. */
     fun completeAnalysis(barcodeFound: Boolean) {
         val now = currentTimeMs()
         if (barcodeFound) {
@@ -99,12 +119,14 @@ internal class FrameAnalysisGate(
         acceptedEarlyRetry = false
     }
 
+    /** Discards the baseline and any unconfirmed changes without moving the next analysis deadline. */
     private fun clearReference() {
         hasReference = false
         referenceCrop = null
         hasPendingWeakChange = false
     }
 
+    /** Accepts a strong change immediately or a weaker change repeated at the same positions in the same direction. */
     private fun sceneChanged(): Boolean {
         var significant = 0
         for (index in referenceSamples.indices) {
@@ -128,12 +150,19 @@ internal class FrameAnalysisGate(
     }
 
     private companion object {
+        /** Delay after a regular recognition attempt finds no barcode. */
         const val FAILED_ANALYSIS_INTERVAL_MS = 1_000L
+        /** Minimum time after a miss before a scene change may trigger another attempt. */
         const val EARLIEST_SCENE_RETRY_MS = 150L
+        /** Minimum interval between luma checks during the same cooldown. */
         const val SCENE_PROBE_INTERVAL_MS = 100L
+        /** Time reserved before a scheduled attempt to avoid starting a competing early retry. */
         const val SCENE_RETRY_GUARD_MS = 100L
+        /** Smallest absolute brightness difference that counts as a changed sample. */
         const val MIN_LUMA_CHANGE = 24
+        /** Number of changed samples sufficient to trigger an immediate retry. */
         const val MIN_CHANGED_SAMPLES = 4
+        /** Number of changed samples that require a matching second probe before retrying. */
         const val WEAK_CHANGE_COUNT = MIN_CHANGED_SAMPLES - 1
     }
 }

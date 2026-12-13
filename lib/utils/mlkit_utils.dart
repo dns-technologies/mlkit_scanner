@@ -2,7 +2,7 @@ import 'package:mlkit_scanner/models/ios_camera.dart';
 import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
 import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 
-/// Contains useful methods that can be accessed regardless of the state of the camera.
+/// Camera discovery and idle shutdown settings available without an active capture.
 abstract class MLKitUtils {
   /// Shared transport used for queries that do not require camera ownership.
   static final MlKitChannel _channel = MlKitChannel();

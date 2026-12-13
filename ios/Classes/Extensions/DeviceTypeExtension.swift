@@ -36,7 +36,7 @@ extension AVCaptureDevice.DeviceType {
         return map
     }()
 
-    /// Code of type for transmission over the platform channel.
+    /// Platform code of this camera type.
     var code: Int {
         AVCaptureDevice.DeviceType.typeToCode[self] ?? AVCaptureDevice.DeviceType.unsupportedCode
     }

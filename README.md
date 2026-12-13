@@ -89,8 +89,8 @@ class _ScannerPageState extends State<ScannerPage> {
   /// Original error, including structured camera failures.
   Object? _error;
 
-  /// Session identity, changed only for explicit retry.
-  int _sessionId = 0;
+  /// Number of explicit retries, used to replace only the scanner after an error.
+  int _retryCount = 0;
 
   /// Receives errors outside build, so updating UI state is safe.
   void _onError(Object error) => setState(() => _error = error);
@@ -98,7 +98,7 @@ class _ScannerPageState extends State<ScannerPage> {
   /// Recreates this scanner without replacing the surrounding page.
   void _retry() => setState(() {
         _error = null;
-        _sessionId++;
+        _retryCount++;
       });
 
   /// Builds the preview and state-driven controls.
@@ -115,7 +115,7 @@ class _ScannerPageState extends State<ScannerPage> {
           SizedBox(
             height: 240,
             child: BarcodeScanner(
-              sessionId: _sessionId,
+              key: ValueKey(_retryCount),
               zoomRatio: 1,
               flashEnabled: false,
               cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5),
@@ -162,7 +162,7 @@ place the scanner in a Flutter `Stack` with an `IgnorePointer` overlay.
 | `cameraPaused` | `false` | Freezes preview and stops recognition; camera resources expire after the shutdown grace period. |
 | `scanning` | `false` | Enables barcode recognition when the scanner can capture. |
 | `scanDelay` | `0` | Milliseconds of cooldown after a successful recognition. |
-| `sessionId` | `null` | Session identity compared with `==`; changing it recreates the session with current settings. |
+| `key` | `null` | Change the key to start a new scanner with the current settings. |
 
 A valid `zoomRatio` is finite and greater than zero. The native camera also
 checks its supported minimum and maximum; an unsupported ratio produces an error
@@ -290,15 +290,17 @@ Asynchronous disposal failures also use Flutter's error handler.
 Recognition attempts that find no barcode and native per-frame recognition errors
 do not invoke `onError`; they use the unsuccessful-attempt cooldown.
 
-Error callbacks are delivered outside build and are suppressed after their
-session is disposed. They may safely call `setState`, remove the scanner, or
-change its `sessionId`. Keep `sessionId` stable for ordinary configuration changes;
-change it for an explicit retry after an error. Errors from an old disposed
-session cannot affect its replacement.
+Error callbacks run outside build and may safely call `setState`. Disposed
+scanners ignore late errors. To retry, pass `key: ValueKey(_retryCount)` and
+increment the counter when the user requests a retry. Flutter replaces the
+scanner and clears its saved preview. Keep the key stable or omit it for
+ordinary settings changes so the current capture can apply just the changes.
 
-An unchanged rebuild does not automatically retry failed startup. Change
-`sessionId` for an explicit retry. Fix invalid properties before retrying;
-recreating the widget cannot make unsupported hardware settings valid.
+An unchanged rebuild, focus gesture or preview resize does not retry failed
+settings. If the camera rejects the arguments, zoom or flash, the scanner waits
+for changed settings or a new key, even after the app resumes. Correct
+unsupported values before retrying. A transient failure can be retried on the
+next camera capture.
 
 ### Migration from the controller API
 
@@ -359,7 +361,10 @@ it does not initialize or own the camera. Use
 
 Direct integrations with `platform/ml_kit_channel.dart` also require changes.
 `MlKitChannel` is now final, and capture, event and preview contracts use ownership
-handles and subscriptions. Prefer the exported widget and `MLKitUtils` APIs.
+handles and subscriptions. Dart assigns preview IDs and distributes each native
+preview event to the active listeners. Raw `subscribePreview` calls now send
+`subscriptionId` and receive a snapshot with `description`. Rebuild the native
+plugin together with the Dart package. Prefer the exported widget and `MLKitUtils` APIs.
 `MLKitUtils.getIosAvailableCameras()` remains available without a controller;
 call it only on iOS and handle errors through its returned future.
 
@@ -406,11 +411,13 @@ Manual pause retains a separate preview image and starts the same shutdown timer
 Native recognition stops, and late results are rejected. Resume before expiry uses
 a new recognition subscription within the same capture. After expiry, the saved
 image remains visible until a fresh stream is ready. Pausing during startup also
-starts the timer, so a pending activation cannot keep the camera alive indefinitely. A paused
-widget can take over another scanner's existing capture demand, including on
-return from a second scanner screen, without physically stopping the camera.
-It remains frozen and does not recognize barcodes until resumed. Without an
-existing capture, a widget created paused waits for resume before starting one.
+starts the timer, so a pending activation cannot keep the camera alive indefinitely.
+
+A scanner created with `cameraPaused: true` displays a black cover and waits
+for resume, even if another scanner is still using the camera. This also applies
+when changing the key. A paused scanner that previously owned a capture can
+take back a running camera when returning from another scanner screen. It keeps
+its own frozen image and resumes recognition only when unpaused and enabled.
 
 Each widget saves its own image before releasing capture, including when hidden
 behind a page without a scanner. Returning to that widget keeps its image visible

@@ -1,28 +1,26 @@
 import AVFoundation
 import Foundation
 
-/// Coalesces preview frames and submits recognition work; closing revokes queued frames.
+/// Delivers the latest preview frame on the main thread and limits recognition to one submission at a time.
 final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-    /// Protects mutable state shared across callback queues.
+    /// Protects frame admission, pending preview data and the recognition settings shared across queues.
     private let lock = NSLock()
-    /// Whether queued preview and analysis work must be discarded; protected by lock.
+    /// Whether this receiver has stopped accepting frames and discarded pending preview data.
     private var closed = false
-    /// Recognition endpoint snapshotted when admitting a frame; protected by lock.
+    /// Recognition handler for newly admitted frames.
     private var recognition: RecognitionHandler?
-    /// Latest preview viewport dimensions; protected by lock.
+    /// Preview dimensions for mapping newly admitted frames to the visible area.
     private var viewport = CGSize(width: 1, height: 1)
-    /// Dimensions of the latest received buffer; protected by lock.
+    /// Dimensions of the most recent camera buffer in pixels.
     private var size = CGSize(width: 720, height: 1280)
-    /// Latest preview frame awaiting main-thread delivery; protected by lock.
+    /// Most recent preview buffer awaiting delivery on the main thread.
     private var pendingBuffer: CVPixelBuffer?
-    /// Whether a main-thread preview delivery is already scheduled; protected by lock.
-    private var deliveryPending = false
     /// Serial queue for recognition submission, independent of preview delivery.
     private let analysisQueue = DispatchQueue(label: "mlkit_scanner.recognition", qos: .userInitiated)
-    /// Whether recognition submission is already queued or running; protected by lock.
+    /// Whether a recognition submission is queued or running.
     private var analyzing = false
-    /// Main-thread callback installed before attaching this receiver to capture output.
-    var onPreview: ((CVPixelBuffer) -> Void)?
+    /// Called on the main thread with this receiver and the latest available preview buffer.
+    private let onPreview: (CameraFrameReceiver, CVPixelBuffer) -> Void
     /// Latest received frame dimensions.
     var latestSize: CGSize {
         lock.lock()
@@ -30,6 +28,11 @@ final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferD
             lock.unlock()
         }
         return size
+    }
+
+    init(onPreview: @escaping (CameraFrameReceiver, CVPixelBuffer) -> Void) {
+        self.onPreview = onPreview
+        super.init()
     }
 
     /// Replaces the recognition endpoint for future frame submissions.
@@ -65,9 +68,8 @@ final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferD
             return
         }
         size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        let schedule = pendingBuffer == nil
         pendingBuffer = buffer
-        let schedule = !deliveryPending
-        deliveryPending = true
         let handler = analyzing ? nil : recognition
         if handler != nil { analyzing = true }
         let viewport = self.viewport
@@ -89,13 +91,12 @@ final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferD
         }
     }
 
-    /// Delivers the latest pending preview frame on the main thread.
+    /// Presents the latest available preview frame on the main thread.
     private func deliverPreview() {
         lock.lock()
-        let buffer = closed ? nil : pendingBuffer
+        let buffer = pendingBuffer
         pendingBuffer = nil
-        deliveryPending = false
         lock.unlock()
-        if let buffer = buffer { onPreview?(buffer) }
+        if let buffer = buffer { onPreview(self, buffer) }
     }
 }

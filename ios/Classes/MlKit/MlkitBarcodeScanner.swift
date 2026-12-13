@@ -17,15 +17,15 @@ import MLKitVision
 class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
     /// ML Kit recognizer reused across camera frames.
     private let scanner: BarcodeScanner
-    /// Limits concurrent analyses and enforces result-dependent cooldowns.
+    /// Admission policy for concurrent frames and recognition cooldowns.
     private let analysisGate: FrameAnalysisGate
     /// Protects crop geometry and the current result subscription.
     private let stateLock = NSLock()
     /// Core Image context reused to crop submitted frames.
     private let imageContext = CIContext()
-    /// Optional normalized recognition area; protected by stateLock.
+    /// Optional recognition rectangle in normalized preview coordinates.
     private var cropRect: CropRect?
-    /// Active listener eligible to submit frames; protected by stateLock.
+    /// Current result subscription, also the source of eligible frames.
     private var subscription: ScanResultSubscription?
 
     init(delay: Int, cropRect: CropRect?) {
@@ -96,19 +96,19 @@ class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
         }
     }
 
-    /// Subscribes to future recognition results, cancelling the previous subscription.
+    /// Replaces the current subscription. The callback receives recognized barcodes on the main thread.
     func subscribe(_ onResult: @escaping (ScannerBarcode) -> Void) -> ScanResultSubscription {
         let listener = ScanResultSubscription(onResult)
         replaceSubscription(with: listener)
         return listener
     }
 
-    /// Called on main; cancellation also suppresses a previously queued main-thread delivery.
+    /// Cancels recognition on the main thread and suppresses queued results for the previous subscription.
     func unsubscribe() {
         replaceSubscription(with: nil)
     }
 
-    /// Updates the cooldown applied after successful recognition.
+    /// Sets the cooldown in milliseconds after a successful recognition.
     func setDelay(delay: Int) {
         analysisGate.updateSuccessfulScanPeriod(delay)
     }
@@ -120,7 +120,7 @@ class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
         stateLock.unlock()
     }
 
-    /// Replaces frame admission and its cooldown together, then revokes obsolete result delivery.
+    /// Changes the active subscription, resets its cooldown and suppresses results for the previous subscription.
     private func replaceSubscription(with listener: ScanResultSubscription?) {
         stateLock.lock()
         let previous = subscription
@@ -135,7 +135,7 @@ class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
 private final class ScanInput: RecognitionHandler {
     /// Weak reference to the shared recognizer receiving captured frames.
     private weak var scanner: MlkitBarcodeScanner?
-    /// Concrete result subscription retained across analysis queue submission.
+    /// Result subscription associated with frames from this input.
     private let listener: ScanResultSubscription
 
     init(scanner: MlkitBarcodeScanner, listener: ScanResultSubscription) {

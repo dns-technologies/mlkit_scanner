@@ -9,21 +9,27 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
     private let registry: FlutterTextureRegistry
     /// Protects pixel-buffer storage and disposal across main and raster threads.
     private let lock = NSLock()
-    /// Latest retained preview buffer; protected by lock.
+    /// Most recent preview buffer available for rasterization.
     private var pixelBuffer: CVPixelBuffer?
-    /// Whether texture storage has been disposed; protected by lock.
+    /// Whether texture disposal has made the retained frame unavailable.
     private var closed = false
     /// Registered Flutter texture identifier, assigned during initialization.
     private(set) var textureId: Int64 = -1
     /// Latest preview metadata published on main.
     private var lastDescription: CameraPreviewDescription?
-    /// Main-thread callback for preview state changes and disposal.
-    var publish: (CameraPreviewDescription?) -> Void = { _ in }
+    /// Called on the main thread with changed preview metadata, or nil when the texture is withdrawn.
+    private var publish: (CameraPreviewDescription?) -> Void = { _ in }
 
     init(registry: FlutterTextureRegistry) {
         self.registry = registry
         super.init()
         textureId = registry.register(self)
+    }
+
+    /// Replaces the listener for future preview changes without replaying the current state.
+    /// The listener receives nil when the texture is withdrawn.
+    func setPreviewListener(_ listener: @escaping (CameraPreviewDescription?) -> Void) {
+        publish = listener
     }
 
     /// Returns a retained preview buffer for Flutter rasterization.
@@ -34,7 +40,7 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
         return Unmanaged.passRetained(buffer)
     }
 
-    /// Retains and publishes the supplied preview buffer; must be called on main.
+    /// Presents a frame on the main thread and notifies the listener of any metadata change.
     func present(_ buffer: CVPixelBuffer) {
         lock.lock()
         guard !closed else {
@@ -55,12 +61,12 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
     /// Publishes a paused state while keeping the latest preview frame.
     func pause() {
         guard var description = lastDescription else { return }
-        description.state = .paused
+        description.pause()
         lastDescription = description
         publish(description)
     }
 
-    /// Unregisters the texture once and clears its retained frame.
+    /// Unregisters the texture, releases its frame and notifies the listener that the output is unavailable.
     func dispose() {
         lock.lock()
         guard !closed else {

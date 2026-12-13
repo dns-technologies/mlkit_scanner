@@ -3,7 +3,7 @@ import CoreGraphics
 
 /// Receives camera state changes and provides focus permission.
 protocol CameraPreviewDelegate: AnyObject {
-    /// Reports preview metadata from the camera that owns the output.
+    /// Called when a camera's preview metadata changes, with nil when the output is withdrawn.
     func onPreviewChanged(_ camera: CameraPreviewing, description: CameraPreviewDescription?)
 
     /// Reports torch changes with the originating camera.
@@ -15,13 +15,13 @@ protocol CameraPreviewDelegate: AnyObject {
 
 /// Owns session initialization, device controls and preview startup responses.
 protocol CameraPreviewing: AnyObject {
-    /// Whether the session is configured; first-frame readiness is reported by resumeCamera.
+    /// Whether the camera is configured, independently of first-frame availability.
     var isInitialized: Bool { get }
     /// Whether the selected camera currently reports its torch as active.
     var isTorchActive: Bool { get }
     /// Recognition endpoint used for subsequently submitted camera frames.
     var recognitionHandler: RecognitionHandler? { get set }
-    /// Receives changes from the active native camera.
+    /// Delegate for preview metadata, torch changes and focus permission.
     var cameraPreviewDelegate: CameraPreviewDelegate? { get set }
 
     /// Configures the session with the selected camera; reports completion on main.
@@ -30,8 +30,8 @@ protocol CameraPreviewing: AnyObject {
     /// Applies capture settings and viewport geometry before starting the stream.
     func prepare(_ settings: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void)
 
-    /// Cancels outstanding preparation and first-frame responses.
-    func cancelPendingStart(completion: @escaping () -> Void)
+    /// Cancels the pending setup or first-frame request and reports cancellation to its caller.
+    func cancelPendingStart()
 
     /// Selects the capture device while preserving the session on failure.
     func setCamera(_ cameraData: CameraData) throws

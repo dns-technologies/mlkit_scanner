@@ -23,10 +23,10 @@ class FrozenPreview extends StatefulWidget {
   /// Whether native pixels are ready for display and retention.
   final bool ready;
 
-  /// Checks retention permission at capture time, including deferred post-frame callbacks.
+  /// Called just before a copy to check whether this preview may still be saved.
   final bool Function()? canRetainFrame;
 
-  /// Receives image capture failures.
+  /// Called with the error and stack trace if copying the preview fails.
   final void Function(Object, StackTrace) onError;
 
   @override
@@ -35,16 +35,13 @@ class FrozenPreview extends StatefulWidget {
 
 /// Owns the retained image and tracks completion of its rasterization.
 class FrozenPreviewState extends State<FrozenPreview> {
-  /// Isolates camera pixels from overlays and surrounding application content.
+  /// Key for the layer containing just the camera preview, without overlays.
   final _boundaryKey = GlobalKey();
 
-  /// Independent image that cannot change when the shared texture advances.
+  /// Snapshot of the last retained frame, independent of later texture updates.
   ui.Image? _image;
 
-  /// Pending capture of the paused preview image.
-  Future<ui.Image>? _capture;
-
-  /// Acknowledgment that the current capture succeeded or reported its error.
+  /// Completion shared by requests for the same frame, including failure reporting.
   Future<void>? _ready;
 
   @override
@@ -53,15 +50,13 @@ class FrozenPreviewState extends State<FrozenPreview> {
     if (!widget.paused && widget.ready) {
       _image?.dispose();
       _image = null;
-      _capture = null;
       _ready = null;
     } else if (widget.paused && oldWidget.ready) {
       retainFrame();
     }
   }
 
-  /// Copies the last painted preview, including before a pending rebuild.
-  /// A widget without a painted camera frame has nothing to retain yet.
+  /// Saves the last painted camera frame if available. Concurrent requests share the same copy.
   Future<void> retainFrame() {
     if (_ready case final ready?) return ready;
     if (!widget.ready || !(widget.canRetainFrame?.call() ?? true)) {
@@ -70,26 +65,27 @@ class FrozenPreviewState extends State<FrozenPreview> {
     final boundary = _boundaryKey.currentContext?.findRenderObject() as _PreviewBoundary?;
     final capture = boundary?.capture(MediaQuery.devicePixelRatioOf(context));
     if (capture == null) return Future.value();
-    _capture = capture;
-    return _ready = capture.then(
+    late final Future<void> ready;
+    ready = capture.then<void>(
       (image) {
-        if (!mounted || !identical(_capture, capture)) {
+        if (!mounted || !identical(_ready, ready)) {
           image.dispose();
           return;
         }
         setState(() => _image = image);
       },
       onError: (Object error, StackTrace stack) {
-        if (mounted && identical(_capture, capture)) {
+        if (mounted && identical(_ready, ready)) {
           widget.onError(error, stack);
         }
       },
     );
+    return _ready = ready;
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.paused && widget.ready && _capture == null) {
+    if (widget.paused && widget.ready && _ready == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && widget.paused) retainFrame();
       });
@@ -136,13 +132,10 @@ class _PreviewBoundary extends RenderRepaintBoundary {
   /// Whether the child awaiting paint represents native camera output.
   bool _ready;
 
-  /// Whether the existing layer actually contains painted camera output.
-  bool _paintedCamera = false;
-
-  /// Dimensions belonging to the retained layer, before any pending relayout.
+  /// Last painted camera dimensions, or null if the layer contains a placeholder.
   Size? _paintedSize;
 
-  /// Requests a new paint when the child changes between loading and camera.
+  /// Marks whether the next paint contains camera pixels and requests a repaint when that changes.
   set ready(bool value) {
     if (_ready == value) return;
     _ready = value;
@@ -152,15 +145,14 @@ class _PreviewBoundary extends RenderRepaintBoundary {
   @override
   void paint(PaintingContext context, Offset offset) {
     super.paint(context, offset);
-    _paintedSize = size;
-    _paintedCamera = _ready;
+    _paintedSize = _ready ? size : null;
   }
 
-  /// Submits the painted scene now and acknowledges completed rasterization.
+  /// Captures the last painted camera layer at the requested pixel ratio. Returns null when no camera frame is available.
   Future<ui.Image>? capture(double pixelRatio) {
     final paintedSize = _paintedSize;
     final paintedLayer = layer;
-    if (!_paintedCamera || paintedSize == null || paintedSize.isEmpty || paintedLayer == null) {
+    if (paintedSize == null || paintedSize.isEmpty || paintedLayer == null) {
       return null;
     }
     return (paintedLayer as OffsetLayer).toImage(Offset.zero & paintedSize, pixelRatio: pixelRatio);

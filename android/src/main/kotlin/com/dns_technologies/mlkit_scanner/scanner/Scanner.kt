@@ -10,15 +10,10 @@ import com.dns_technologies.mlkit_scanner.PluginError
 import com.dns_technologies.mlkit_scanner.scanner.components.analyzer.ImageBarcodeAnalyzer
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Camera
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraAvailability
-import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraFrame
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
 import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
-import com.dns_technologies.mlkit_scanner.scanner.utils.ScanAreaState
 import com.dns_technologies.mlkit_scanner.utils.ExceptionCollector
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -45,16 +40,16 @@ internal class Scanner(
     /** Camera adapter owned by this scanner until terminal disposal. */
     private val camera: Camera,
     /** Recognition backend whose resources outlive individual capture leases. */
-    private val analyzer: ImageBarcodeAnalyzer,
+    analyzer: ImageBarcodeAnalyzer,
     /** Dispatcher used to deliver analysis results on the main thread. */
     private val mainHandler: Handler,
-    /** Owner callback invoked after terminal cleanup attempts finish. */
+    /** Called with this scanner and the reason for shutdown after terminal cleanup has been attempted. */
     private val onReleased: (Scanner, Throwable) -> Unit,
-    /** Delivers recognized values with the selected consumer identifier. */
+    /** Called on the main thread with the selected consumer ID and a recognized barcode. */
     private val onResult: (Int, Barcode) -> Unit = { _, _ -> },
-    /** Owns control work and result delivery for this scanner's lifetime. */
-    val scope: CoroutineScope = createScope(),
-    /** Forwards preview state with this scanner's identity to its owner. */
+    /** Coroutine scope for camera controls and result delivery until scanner disposal. */
+    private val scope: CoroutineScope = createScope(),
+    /** Called with this scanner and its new preview metadata, or null metadata when the output is withdrawn. */
     private val onPreviewChanged: (Scanner, CameraPreviewDescription?) -> Unit = { _, _ -> },
 ) {
     /** Completes once owned camera and preview resources finish asynchronous disposal. */
@@ -67,34 +62,26 @@ internal class Scanner(
         }
         camera.setFrameReceiver(null)
     }
-    /** Currently selected consumer; null after ownership is revoked. */
+    /** Selected camera consumer, or null while the camera has no owner. */
     private var view: ScannerConsumer? = null
     /** Identifier of the borrowed consumer, or null after its selection is revoked. */
     val viewId: Int?
         get() = view?.viewId
 
-    /** Lazily allocated worker shared by camera frame callbacks. */
-    private var analysisExecutor: ExecutorService? = null
-    /** Protects analysis eligibility and listener membership across threads. */
-    private val scanJobLock = Any()
-    /** Active analysis lifetime, shared by frames until recognition pauses. */
-    private var scanJob: Job? = null
-    /** Caches scan crop geometry on the single analysis worker. */
-    private val scanAreaState = ScanAreaState()
     /** Last acknowledged settings of the shared camera. */
     private var appliedConfiguration: ScannerConfiguration? = null
     /** Whether a gesture or uncertain camera state requires restoring autofocus. */
     private var focusNeedsReset = true
     /** Latest recognition region, published from controls to the analysis worker. */
     @Volatile private var cropArea: RecognizeVisorCropRect? = null
-    /** Synchronous result listeners guarded by [scanJobLock]. */
-    private val scanResultListeners = linkedSetOf<OnScanResultListener>()
+    /** Frame processing and recognition subscriptions shared across camera captures. */
+    private val analysis = FrameAnalysis(camera, analyzer) { cropArea }
 
     /** Terminal failure published to control and analysis threads. */
     @Volatile private var closeCause: Throwable? = null
     /** Current camera-control coroutine, replaced or cancelled by subsequent work. */
     private var operation: Deferred<Unit>? = null
-    /** Only transient focus may be replaced by another gesture. */
+    /** Whether the pending control is a focus request that another gesture may replace. */
     private var operationIsFocus = false
     /** Active subscription lifetime used to reject queued results from older scans. */
     private var scan: Scan? = null
@@ -102,7 +89,7 @@ internal class Scanner(
     private var pendingCapture: Any? = null
     /** Configuration work that must be cancelled when the camera closes. */
     private var captureControls: Job? = null
-    /** Borrows the Activity's real lifecycle without mirroring its state or observing events. */
+    /** Activity lifecycle borrowed for camera binding until detachment. */
     private var lifecycleOwner: LifecycleOwner? = null
     /** Whether terminal cleanup has revoked further scanner work. */
     val isDisposed: Boolean
@@ -126,7 +113,7 @@ internal class Scanner(
         val capture = Any()
         pendingCapture = capture
         // Camera2 may still deliver frames from the previous zoom, AF or torch configuration.
-        pauseAnalysis()
+        analysis.pause()
         runOperation { id ->
             val context = currentCoroutineContext()
             context.ensureActive()
@@ -160,7 +147,7 @@ internal class Scanner(
         if (pendingCapture === capture) throw CancellationException("Camera configuration was interrupted")
     }
 
-    /** Applies the requested camera zoom ratio. */
+    /** Sets the absolute zoom ratio and waits for the camera to acknowledge the change. */
     suspend fun setZoomRatio(value: Float) = runOperation { id ->
         if (appliedConfiguration?.zoomRatio != value) {
             control(id) { camera.setZoomRatio(value) }
@@ -168,7 +155,7 @@ internal class Scanner(
         }
     }
 
-    /** Applies the requested torch state. */
+    /** Sets the torch state and waits for the camera to acknowledge the change. */
     suspend fun setTorch(enabled: Boolean) = runOperation { id ->
         if (appliedConfiguration?.torchEnabled != enabled || camera.torchEnabled != enabled) {
             control(id) { camera.setTorch(enabled) }
@@ -176,7 +163,10 @@ internal class Scanner(
         }
     }
 
-    /** A new gesture replaces transient focus while pending control operations finish. */
+    /**
+     * Requests focus at a pixel offset from the viewport center. A nonpositive [resetDelayMs] locks focus.
+     * A gesture can replace pending focus but is ignored while another control is busy.
+     */
     fun focus(resetDelayMs: Long, offsetX: Float, offsetY: Float) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (operation != null && !operationIsFocus || !camera.isReady) return@launch
@@ -196,7 +186,7 @@ internal class Scanner(
         }
     }
 
-    /** Updates the cooldown and starts or resumes recognition for the selected consumer. */
+    /** Starts or resumes recognition with a cooldown of [periodMs] milliseconds after each success. */
     fun startScan(periodMs: Int) {
         val id = viewId ?: return
         setScanPeriod(periodMs)
@@ -212,7 +202,7 @@ internal class Scanner(
         scan = null
         val failures = ExceptionCollector()
         failures.attempt { previous?.cancel() }
-        failures.attempt(this::pauseAnalysis)
+        failures.attempt(analysis::pause)
 
         failures.throwIfFailed()
     }
@@ -249,7 +239,7 @@ internal class Scanner(
         camera.unbind()
     }
 
-    /** Maps the configured crop center into viewport focus offsets. */
+    /** Requests focus at the center of the recognition area, with an optional reset delay in milliseconds. */
     fun focusCropCenter(resetDelayMs: Long) {
         val size = view?.size ?: return
         focus(
@@ -281,17 +271,12 @@ internal class Scanner(
         failures.throwIfFailed()
     }
 
-    /** Terminal cleanup attempts every resource once, including after a failing SDK callback. */
+    /** Permanently releases scanner resources. Cleanup continues after a failure and reports the first error. */
     fun dispose(cause: Throwable = PluginError.CameraSessionDisposed) {
         if (isDisposed) return
 
-        val executor =
-            synchronized(scanJobLock) {
-                closeCause = cause
-                revokeAnalysis()
-                scanResultListeners.clear()
-                analysisExecutor.also { analysisExecutor = null }
-            }
+        closeCause = cause
+        analysis.stop()
         view = null
         pendingCapture = null
         lifecycleOwner = null
@@ -300,8 +285,7 @@ internal class Scanner(
         failures.attempt(::pauseScan)
 
         failures.attempt(camera::dispose)
-        failures.attempt { executor?.shutdownNow() }
-        failures.attempt(analyzer::dispose)
+        failures.attempt(analysis::dispose)
         failures.attempt { scope.cancel() }
         failures.attempt { onReleased(this, cause) }
         failures.throwIfFailed()
@@ -312,8 +296,7 @@ internal class Scanner(
         try {
             camera.bind(
                 lifecycleOwner = lifecycleOwner ?: throw PluginError.CameraSessionDisposed,
-                analysisExecutor = getOrCreateAnalysisExecutor(),
-                onFrame = this::analyzeFrame,
+                analysisExecutor = analysis.getOrCreateAnalysisExecutor(),
                 onAvailabilityChanged = { availability ->
                     if (availability is CameraAvailability.Closed) {
                         invalidateCameraSettings()
@@ -334,7 +317,10 @@ internal class Scanner(
         }
     }
 
-    /** Cancelling a control also cancels its pending SDK completion. */
+    /**
+     * Applies a control to a ready camera and associates failures with [viewId].
+     * Cancelling the operation also cancels its pending camera request.
+     */
     private suspend fun control(viewId: Int, call: () -> Deferred<Unit>) {
         val context = currentCoroutineContext()
         context.ensureActive()
@@ -406,9 +392,10 @@ internal class Scanner(
     }
 
     /**
-     * Subscription lifetime rejects queued results even across release/recapture of the same ID.
+     * Recognition subscription for one capture. Queued results expire with this subscription,
+     * even if the next capture uses the same consumer ID.
      *
-     * @property id Consumer identifier associated with this subscription's results.
+     * @property id Consumer identifier attached to recognition results.
      */
     private inner class Scan(private val id: Int) {
         /** Main-thread result jobs cancelled independently for this scan subscription. */
@@ -428,10 +415,10 @@ internal class Scanner(
         /** Enables analysis only for this selected, ready scan and drops stale deliveries. */
         fun resumeIfReady() {
             if (scan === this && viewId == id && camera.isReady) {
-                if (pendingCapture == null) resumeAnalysis()
+                if (pendingCapture == null) analysis.resume()
             } else {
                 // Closing and reopening must not revive results from the previous camera stream.
-                pauseAnalysis()
+                analysis.pause()
                 deliveries.coroutineContext.cancelChildren()
             }
         }
@@ -446,83 +433,12 @@ internal class Scanner(
         }
     }
 
-    /** Provides the shared analysis worker; unavailable after disposal. */
-    private fun getOrCreateAnalysisExecutor(): ExecutorService =
-        synchronized(scanJobLock) {
-            if (isDisposed) throw PluginError.CameraSessionDisposed
-            analysisExecutor ?: Executors.newSingleThreadExecutor().also { analysisExecutor = it }
-        }
+    /** Sets the cooldown in milliseconds after a successful recognition. */
+    fun setScanPeriod(periodMs: Int) = analysis.setScanPeriod(periodMs)
 
-    /** Resumes analysis with the period already retained by the analyzer. */
-    private fun resumeAnalysis() {
-        val activeScan = synchronized(scanJobLock) {
-            if (isDisposed || scanJob?.isActive == true) return
-            Job().also { scanJob = it }
-        }
-        try {
-            camera.setFrameReceiver { frame -> analyzeFrame(frame, activeScan) }
-        } catch (error: Exception) {
-            synchronized(scanJobLock) {
-                if (scanJob === activeScan) revokeAnalysis()
-            }
-            throw error
-        }
-    }
-
-    /** Pauses frame analysis without releasing analyzer resources. */
-    private fun pauseAnalysis() {
-        if (revokeAnalysis()) camera.setFrameReceiver(null)
-    }
-
-    /** Invalidates callbacks bound to the current scan before changing frame delivery. */
-    private fun revokeAnalysis(): Boolean = synchronized(scanJobLock) {
-        val previous = scanJob ?: return@synchronized false
-        scanJob = null
-        previous.cancel()
-        true
-    }
-
-    /** Updates the analyzer cooldown applied after successful recognition. */
-    fun setScanPeriod(periodMs: Int) {
-        synchronized(scanJobLock) { if (!isDisposed) analyzer.updatePeriod(periodMs) }
-    }
-
-    /** Subscribes to decoded results; the same listener is registered at most once. */
-    fun subscribeToScanResults(listener: OnScanResultListener): ScanResultSubscription {
-        synchronized(scanJobLock) {
-            if (isDisposed) throw PluginError.CameraSessionDisposed
-            scanResultListeners += listener
-        }
-        return ScanResultSubscription {
-            synchronized(scanJobLock) { scanResultListeners -= listener }
-        }
-    }
-
-    /** Processes a camera frame when scanning is active. */
-    private fun analyzeFrame(frame: CameraFrame) {
-        val activeScan = synchronized(scanJobLock) { scanJob } ?: return
-        analyzeFrame(frame, activeScan)
-    }
-
-    /** Processes only frames belonging to this scan, even after a replacement is selected. */
-    private fun analyzeFrame(frame: CameraFrame, activeScan: Job) {
-        if (!activeScan.isActive) return
-        val cropRect = scanAreaState.resolve(frame, cropArea)
-        if (cropRect.isEmpty) return
-        val result = analyzer.analyze(frame, cropRect, activeScan) ?: return
-        emitScanResult(result, activeScan)
-    }
-
-    /** Delivers results to active listeners while recognition remains enabled. */
-    private fun emitScanResult(result: Barcode, activeScan: Job) =
-        synchronized(scanJobLock) {
-            // A listener can synchronously pause/restart scanning or cancel another subscription.
-            // Snapshot iteration tolerates those edits; recheck eligibility before each delivery.
-            for (listener in scanResultListeners.toList()) {
-                if (!activeScan.isActive) return
-                if (listener in scanResultListeners) listener(result)
-            }
-        }
+    /** Registers a listener for synchronous results on the analysis worker and returns its cancellation handle. */
+    fun subscribeToScanResults(listener: OnScanResultListener): ScanResultSubscription =
+        analysis.subscribe(listener)
 
     internal companion object {
         /** Builds owned resources and cleans up a camera if analyzer creation fails. */
@@ -555,20 +471,5 @@ internal class Scanner(
                 CoroutineExceptionHandler { _, error ->
                     Log.e(PluginConstants.LOG_TAG, "Scanner failed", error)
                 }
-    }
-}
-
-/** Receives decoded results synchronously on the analysis thread. */
-typealias OnScanResultListener = (result: Barcode) -> Unit
-
-/** Handle used to stop receiving scanner results. */
-class ScanResultSubscription internal constructor(onCancel: () -> Unit) {
-    /** Atomically owned cancellation callback, consumed at most once. */
-    private val cancellation = AtomicReference<(() -> Unit)?>(onCancel)
-
-    /** Stops delivering scan results to the listener associated with this subscription. */
-    fun cancel() {
-        // Clear ownership before invoking user code, including reentrant or throwing cleanup.
-        cancellation.getAndSet(null)?.invoke()
     }
 }

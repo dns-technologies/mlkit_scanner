@@ -12,8 +12,8 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
     /// Active capture lease, accessed on main.
     private var selected: CaptureLease?
 
-    /// Preview subscription identifiers independent of capture ownership, accessed on main.
-    private var previewSubscriptions: Set<String> = []
+    /// Subscription ID for the shared native preview stream, or nil while unsubscribed.
+    private var previewId: String?
 
     /// Latest shared preview description, cached on main.
     private var preview: [String: Any]?
@@ -21,15 +21,15 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
     /// Whether the plugin has detached from its Flutter engine.
     private var isDisposed = false
 
-    /// Shared native scanner with main-thread lease-aware event routing.
+    /// Scanner shared across captures, with events scoped to the current owner.
     private lazy var scanner = Scanner(
         onScanResult: { [weak self] viewId, barcode in
-            guard let self = self, let lease = self.selected, !lease.closed, lease.viewId == viewId,
-                  let subscription = lease.scanLease, !subscription.closed, subscription.enabled else { return }
+            guard let self = self, let lease = self.selected, lease.viewId == viewId,
+                  let subscriptionId = lease.activeSubscriptionId else { return }
             self.channel.invokeMethod("onScanResult", arguments: [
-                "viewId": viewId, "captureId": lease.id, "subscriptionId": subscription.id, "barcode": barcode.toJson()])
+                "viewId": viewId, "captureId": lease.id, "subscriptionId": subscriptionId, "barcode": barcode.toJson()])
         }, onTorchChanged: { [weak self] viewId, enabled in
-            guard let self = self, let lease = self.selected, !lease.closed, lease.viewId == viewId else { return }
+            guard let self = self, let lease = self.selected, lease.viewId == viewId else { return }
             self.channel.invokeMethod("changeTorchStateMethod",
                 arguments: ["viewId": viewId, "captureId": lease.id, "value": enabled])
         }, onPreviewChanged: { [weak self] description in
@@ -56,7 +56,7 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
         registrar.addMethodCallDelegate(instance, channel: channel)
     }
 
-    /// Encodes native metadata only at the Flutter channel boundary.
+    /// Encodes texture geometry and frame availability for the platform channel.
     static func previewArguments(_ metadata: CameraPreviewDescription) -> [String: Any] {
         let state: String
         switch metadata.state {
@@ -71,24 +71,22 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
     public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
         closeSelected()
         isDisposed = true
-        previewSubscriptions.removeAll()
+        previewId = nil
         scanner.release()
     }
 
-    /// Routes method calls through the current capture lease and its pending replies.
-    public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    /// Handles a scanner command and delivers its result through the supplied Flutter reply.
+    public func handle(_ call: FlutterMethodCall, result reply: @escaping FlutterResult) {
         guard !isDisposed else { return }
-        let reply = result
-        let command = BaseScannerCommand(scanner: scanner)
         do {
             let values = call.arguments as? [String: Any] ?? [:]
             switch call.method {
             case "subscribePreview":
-                let subscriptionId = UUID().uuidString
-                previewSubscriptions.insert(subscriptionId)
-                reply(["subscriptionId": subscriptionId, "description": preview as Any? ?? NSNull()])
+                guard let id = values["subscriptionId"] as? String, !id.isEmpty else { throw MlKitPluginError.invalidArguments }
+                previewId = id
+                reply(["description": preview as Any? ?? NSNull()])
             case "unsubscribePreview":
-                if let id = values["subscriptionId"] as? String { previewSubscriptions.remove(id) }
+                if previewId == values["subscriptionId"] as? String { previewId = nil }
                 reply(nil)
             case "capture":
                 try capture(values, result: reply)
@@ -102,51 +100,63 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
                     reply(nil)
                 }
             case "getIosAvailableCameras":
-                GetIosAvailableCamerasCommand(scanner: scanner).execute(call, result: reply)
+                reply(CameraUtil.availableCameras())
             default:
-                guard let lease = selected, !lease.closed, lease.id == values["captureId"] as? String else {
-                    throw MlKitPluginError.cameraSessionDisposed
-                }
-                let pending = lease.reply(reply)
-                let scoped: FlutterResult = { pending.complete($0) }
-                do {
-                    switch call.method {
-                    case "pauseCameraMethod":
-                        scanner.pauseCamera { scoped(nil) }
-                    case "updatePreviewGeometry":
-                        try scanner.updateGeometry(viewId: lease.viewId, size: values.requireSize())
-                        scoped(nil)
-                    case "focus":
-                        try scanner.focus(locked: values.requireBoolean("locked"))
-                        scoped(nil)
-                    case "startScan":
-                        guard let id = values["subscriptionId"] as? String else { throw MlKitPluginError.invalidArguments }
-                        let delay = try values.requireInt("delay")
-                        guard delay >= 0 else { throw MlKitPluginError.invalidArguments }
-                        let subscription = try lease.startScan(id)
-                        try scanner.cancelScan()
-                        subscription.enabled = true
-                        try scanner.startScan(delay: delay)
-                        scoped(nil)
-                    case "cancelScan":
-                        lease.scanLease?.close()
-                        lease.scanLease = nil
-                        CancelScanCommand(scanner: scanner).execute(call, result: scoped)
-                    case "setZoomRatio":
-                        SetZoomRatioCommand(scanner: scanner).execute(call, result: scoped)
-                    case "updateCameraSettings":
-                        UpdateCameraSettingsCommand(scanner: scanner).execute(call, result: scoped)
-                    case "toggleFlash":
-                        ToggleFlashCommand(scanner: scanner).execute(call, result: scoped)
-                    case "setScanDelay":
-                        SetScanDelayCommand(scanner: scanner).execute(call, result: scoped)
-                    case "setCropAreaMethod":
-                        SetCropAreaCommand(scanner: scanner).execute(call, result: scoped)
-                    default: scoped(FlutterMethodNotImplemented)
-                    }
-                } catch { command.reportError(scoped, error: error) }
+                try executeScoped(call.method, values: values, reply: reply)
             }
-        } catch { command.reportError(reply, error: error) }
+        } catch { reply(FlutterError.scannerError(error)) }
+    }
+
+    /// Runs a command for the current capture and rejects requests from former owners.
+    private func executeScoped(_ method: String, values: [String: Any], reply: @escaping FlutterResult) throws {
+        guard let lease = selected, lease.id == values["captureId"] as? String else {
+            throw MlKitPluginError.cameraSessionDisposed
+        }
+        switch method {
+        case "pauseCameraMethod":
+            let pending = lease.reply(reply)
+            scanner.pauseCamera { pending(nil) }
+            return
+        case "updatePreviewGeometry":
+            try scanner.updateGeometry(viewId: lease.viewId, size: values.requireSize())
+        case "focus":
+            try scanner.focus(locked: values.requireBoolean("locked"))
+        case "startScan":
+            guard let id = values["subscriptionId"] as? String else { throw MlKitPluginError.invalidArguments }
+            let delay = try values.requireInt("delay")
+            guard delay >= 0 else { throw MlKitPluginError.invalidArguments }
+            try lease.startScan(id, delay: delay, scanner: scanner)
+        case "cancelScan":
+            lease.cancelScan()
+            try scanner.cancelScan()
+        case "setZoomRatio":
+            try scanner.setZoomRatio(value: values.requireFiniteDouble("value"))
+        case "updateCameraSettings":
+            try applyCameraSettings(values)
+        case "toggleFlash":
+            try scanner.setTorch(enabled: values.requireBoolean("value"))
+        case "setScanDelay":
+            let delay = try values.requireInt("delay")
+            if lease.configured { try scanner.updateScanPeriod(delay: delay) }
+            else { lease.updatePendingDelay(delay) }
+        case "setCropAreaMethod":
+            try scanner.setCropArea(cropRect: CropRect(arguments: values.requireMap("cropRect")))
+        default:
+            reply(FlutterMethodNotImplemented)
+            return
+        }
+        reply(nil)
+    }
+
+    /// Applies a batch of camera controls. Invalid arguments leave all controls unchanged.
+    private func applyCameraSettings(_ values: [String: Any]) throws {
+        let zoom = values.keys.contains("zoomRatio") ? try values.requireFiniteDouble("zoomRatio") : nil
+        let torch = values.keys.contains("torchEnabled") ? try values.requireBoolean("torchEnabled") : nil
+        let crop = values.keys.contains("cropRect") ? try CropRect(arguments: values.requireMap("cropRect")) : nil
+
+        if let crop = crop { try scanner.setCropArea(cropRect: crop) }
+        if let zoom = zoom { try scanner.setZoomRatio(value: zoom) }
+        if let torch = torch { try scanner.setTorch(enabled: torch) }
     }
 
     /// Acquires camera ownership with a complete camera and recognition snapshot.
@@ -170,26 +180,16 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
             lease = CaptureLease(viewId: viewId, id: id)
             selected = lease
         }
-        let subscription: ScanLease?
-        if let scanId = scanId as? String { subscription = try lease.startScan(scanId) }
-        else {
-            lease.scanLease?.close()
-            lease.scanLease = nil
-            subscription = nil
-        }
+        lease.beginCapture(subscriptionId: scanId as? String, delay: delay)
         let pending = lease.reply(result)
-        let command = BaseScannerCommand(scanner: scanner)
         scanner.captureCamera(viewId: viewId, configuration: settings, geometry: geometry) { [weak self, weak lease] error in
             guard let self = self, let lease = lease else { return }
-            guard self.selected === lease, !lease.closed else { return }
+            guard self.selected === lease else { return }
             do {
                 if let error = error { throw error }
-                if let subscription = subscription, lease.scanLease === subscription, !subscription.closed {
-                    subscription.enabled = true
-                    try self.scanner.startScan(delay: delay)
-                }
-                pending.complete(nil)
-            } catch { command.reportError({ pending.complete($0) }, error: error) }
+                try lease.finishCapture(scanner: self.scanner)
+                pending(nil)
+            } catch { pending(FlutterError.scannerError(error)) }
         }
     }
 
@@ -198,17 +198,15 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
         guard let previous = selected else { return }
         selected = nil
         previous.close()
-        scanner.releaseCapture(completion: {})
+        scanner.releaseCapture()
     }
 
-    /// Caches preview metadata and broadcasts it to active subscriptions.
+    /// Publishes preview changes and keeps the latest snapshot for new subscriptions.
     private func publishPreview(_ metadata: CameraPreviewDescription?) {
         let description = metadata.map(Self.previewArguments)
         preview = description
-        guard !isDisposed else { return }
-        for subscriptionId in Array(previewSubscriptions) where previewSubscriptions.contains(subscriptionId) {
-            channel.invokeMethod("onPreviewState", arguments: ["subscriptionId": subscriptionId, "description": description as Any? ?? NSNull()])
-        }
+        guard let id = previewId else { return }
+        channel.invokeMethod("onPreviewState", arguments: ["subscriptionId": id, "description": description as Any? ?? NSNull()])
     }
 }
 
@@ -218,84 +216,81 @@ private final class CaptureLease {
     let id: String
     /// Identity of the camera consumer.
     let viewId: Int64
-    /// Child lease that owns recognition result delivery.
-    var scanLease: ScanLease?
-    /// Whether this lease has been revoked on main.
-    private(set) var closed = false
-    /// Unfinished method replies keyed by object identity.
-    private var replies: [ObjectIdentifier: PendingReply] = [:]
+    /// Recognition subscription and cooldown awaiting successful camera startup.
+    private var pendingScan: (id: String, delay: Int)?
+    /// Identifies the subscription eligible to receive results, or nil during startup and cancellation.
+    private(set) var activeSubscriptionId: String?
+    /// Whether the camera is ready to start a new scan immediately.
+    private(set) var configured = false
+    /// Outstanding Flutter replies for camera startup and pause operations.
+    private var replies: [UUID: FlutterResult] = [:]
 
     init(viewId: Int64, id: String) {
         self.viewId = viewId
         self.id = id
     }
 
-    /// Replaces the result lease, permanently closing the previous endpoint.
-    func startScan(_ id: String) throws -> ScanLease {
+    /// Suspends delivery from the old subscription and retains the scan requested for this capture.
+    func beginCapture(subscriptionId: String?, delay: Int) {
+        configured = false
+        activeSubscriptionId = nil
+        pendingScan = subscriptionId.map { (id: $0, delay: delay) }
+    }
+
+    /// Marks the camera ready and starts the latest pending scan unless it was cancelled.
+    func finishCapture(scanner: Scanner) throws {
+        configured = true
+        try activatePendingScan(scanner)
+    }
+
+    /// Replaces the current scan and defers recognition until camera setup succeeds.
+    func startScan(_ id: String, delay: Int, scanner: Scanner) throws {
         guard !id.isEmpty else { throw MlKitPluginError.invalidArguments }
-        scanLease?.close()
-        let subscription = ScanLease(id)
-        scanLease = subscription
-        return subscription
+        activeSubscriptionId = nil
+        pendingScan = (id, delay)
+        try scanner.cancelScan()
+        if configured { try activatePendingScan(scanner) }
     }
 
-    /// Tracks a response until it completes or the capture lease closes.
-    func reply(_ result: @escaping FlutterResult) -> PendingReply {
-        let reply = PendingReply(result) { [weak self] reply in self?.replies.removeValue(forKey: ObjectIdentifier(reply)) }
-        replies[ObjectIdentifier(reply)] = reply
-        return reply
+    /// Changes the cooldown in milliseconds for a scan still waiting for the camera.
+    func updatePendingDelay(_ delay: Int) {
+        pendingScan?.delay = delay
     }
 
-    /// Revokes scan delivery and fails every outstanding response once.
-    func close() {
-        guard !closed else {
-            return
+    /// Revokes result delivery and cancels pending startup without releasing the camera.
+    func cancelScan() {
+        pendingScan = nil
+        activeSubscriptionId = nil
+    }
+
+    /// Starts the queued scan and enables delivery only if the request survives synchronous callbacks.
+    private func activatePendingScan(_ scanner: Scanner) throws {
+        guard let scan = pendingScan else { return }
+        try scanner.startScan(delay: scan.delay)
+        // A synchronous callback may have cancelled or replaced this request.
+        guard pendingScan?.id == scan.id else { return }
+        pendingScan = nil
+        activeSubscriptionId = scan.id
+    }
+
+    /// Returns a single-use reply. Closing the capture fails any reply still pending.
+    func reply(_ result: @escaping FlutterResult) -> FlutterResult {
+        let token = UUID()
+        replies[token] = result
+        return { [weak self] value in
+            let callback = self?.replies.removeValue(forKey: token)
+            callback?(value)
         }
-        closed = true
-        scanLease?.close()
-        scanLease = nil
-        let pending = Array(replies.values)
-        replies.removeAll()
-        for reply in pending { reply.complete(FlutterError(code: MlKitPluginError.cameraSessionDisposed.rawValue,
-            message: MlKitPluginError.cameraSessionDisposed.localizedDescription, details: nil)) }
-    }
-}
-
-/// Main-thread method response that delivers its result at most once.
-private final class PendingReply {
-    /// Response awaiting delivery.
-    private var result: FlutterResult?
-    /// Completion callback invoked before delivering the response.
-    private let onComplete: (PendingReply) -> Void
-
-    init(_ result: @escaping FlutterResult, onComplete: @escaping (PendingReply) -> Void) {
-        self.result = result
-        self.onComplete = onComplete
     }
 
-    /// Delivers the response at most once, including during reentrant callbacks.
-    func complete(_ value: Any?) {
-        let reply = result
-        result = nil
-        onComplete(self)
-        reply?(value)
-    }
-}
-
-/// Recognition result lease with permanent revocation of delivery.
-private final class ScanLease {
-    /// Unique identifier of this subscription lifetime.
-    let id: String
-    /// Whether barcode delivery is enabled for this subscription.
-    var enabled = false
-    /// Whether this subscription has been permanently revoked.
-    private(set) var closed = false
-
-    init(_ id: String) { self.id = id }
-
-    /// Permanently disables barcode delivery for this subscription.
+    /// Revokes result delivery and fails only the calls that are still pending.
     func close() {
-        closed = true
-        enabled = false
+        cancelScan()
+        let pending = replies.values
+        replies.removeAll()
+        let error = MlKitPluginError.cameraSessionDisposed
+        for reply in pending {
+            reply(FlutterError(code: error.rawValue, message: error.localizedDescription, details: nil))
+        }
     }
 }

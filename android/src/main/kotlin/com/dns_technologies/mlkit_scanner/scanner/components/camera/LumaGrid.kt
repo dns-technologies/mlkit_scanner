@@ -4,11 +4,14 @@ import java.nio.ByteBuffer
 
 /** Samples a chroma-aligned crop without copying the luma plane. */
 internal object LumaGrid {
+    /** Sample positions per axis in each of the full and central grids. */
     private const val GRID_AXIS = 8
+    /** Minimum crop dimension in pixels that keeps the overlapping grids sufficiently separated. */
     private const val MIN_ROI_AXIS = 64
+    /** Required destination buffer size in bytes for both luma grids. */
     const val SAMPLE_COUNT = 2 * GRID_AXIS * GRID_AXIS
 
-    /** Reads within the buffer's position and limit without advancing it. */
+    /** Samples luminance across the crop and its center into caller-owned storage without advancing the buffer. */
     fun samplePlane(
         buffer: ByteBuffer,
         width: Int,

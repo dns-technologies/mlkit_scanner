@@ -17,7 +17,6 @@ import 'scanner_overlay.dart';
 class BarcodeScanner extends StatefulWidget {
   const BarcodeScanner({
     required this.onScan,
-    this.sessionId,
     this.zoomRatio = 1,
     this.flashEnabled = false,
     this.cropRect,
@@ -33,23 +32,15 @@ class BarcodeScanner extends StatefulWidget {
   /// Called for each barcode recognized while scanning is active.
   final ValueChanged<Barcode> onScan;
 
-  /// Identifies this scanner's session using equality (`==`).
-  ///
-  /// Changing this value recreates the session with the current settings.
-  /// Keep it stable across ordinary rebuilds; change it to retry after an error.
-  final Object? sessionId;
-
   /// Receives configuration, initialization and camera operation failures.
   ///
   /// Native failures use the specific [ScannerException] subtype. The
-  /// callback may rebuild or replace this scanner; change [sessionId] to restart it.
+  /// callback may rebuild or replace this scanner. Change [key] to retry after an error.
   /// Without a callback, Flutter reports the error.
   /// Errors from superseded captures and disposed widgets are not delivered.
   final ValueChanged<Object>? onError;
 
-  /// Called when the native torch state changes.
-  ///
-  /// This callback is currently supported only on iOS.
+  /// Called on iOS when the torch changes, with the new on/off state.
   final ValueChanged<bool>? onChangeFlashState;
 
   /// Positive absolute zoom ratio, applied initially and whenever it changes.
@@ -65,20 +56,19 @@ class BarcodeScanner extends StatefulWidget {
   /// A non-null value on other platforms is reported through [onError].
   final IosCamera? camera;
 
-  /// Freezes preview and stops recognition. The camera stays warm only for the
-  /// configured shutdown grace period, then releases resources while keeping the image.
-  /// Resuming after expiry starts the camera with the latest retained settings.
-  /// Backgrounding the app stops hardware immediately.
+  /// Whether to freeze the preview and suspend recognition.
+  /// A scanner created while paused waits for resume before requesting the camera.
+  /// The last frame stays visible after the idle grace period expires. Resuming uses the latest settings.
+  /// Backgrounding the app stops the camera immediately.
   final bool cameraPaused;
 
-  /// Enables recognition while the camera is active and its route is current.
-  /// Modal routes temporarily suspend recognition while retaining the preview.
+  /// Whether to recognize barcodes while this route is current. A modal route suspends recognition without hiding the preview.
   final bool scanning;
 
-  /// Successful-recognition cooldown in milliseconds, from 0 to 2147483647.
+  /// Minimum time in milliseconds between successful recognitions, from 0 to 2147483647.
   final int scanDelay;
 
-  /// Full desired state, allowing null camera and crop to reset previous values.
+  /// Camera and recognition settings requested by this widget, including explicit resets to the default camera or full preview.
   ScannerConfiguration get _configuration => ScannerConfiguration(
     zoomRatio: zoomRatio,
     torchEnabled: flashEnabled,
@@ -95,89 +85,43 @@ class BarcodeScanner extends StatefulWidget {
 
 /// Coordinates scanner configuration, visibility, preview and focus gestures.
 class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObserver {
-  /// Allocates real widget identifiers, independently of camera lifetimes.
-  static int _nextViewId = 0;
+  /// Controller for this widget's current camera session and recognition callbacks.
+  late final BarcodeScannerController _controller;
 
-  /// Retained settings and guarded native callbacks for this widget.
-  late BarcodeScannerController _controller;
+  /// Key for saving this session's last painted preview before a camera handoff.
+  final _previewKey = GlobalKey<FrozenPreviewState>();
 
-  /// Retained preview whose rasterization must finish before camera handoff.
-  late GlobalKey<FrozenPreviewState> _previewKey;
-
-  /// Whether ticker and application visibility permit retaining camera work.
+  /// Whether the app lifecycle and ticker mode allow this scanner to keep the camera active.
   bool _active = false;
-
-  /// Allows recognition and new ownership only on the foremost route.
-  /// The previous owner may restore preview beneath a popup after app resume.
-  bool _routeCurrent = true;
-
-  /// Prevents capture until at least one complete valid snapshot is accepted.
-  bool _validConfiguration = false;
-
-  /// Whether this visible route owns the capture needed for focus gestures.
-  bool get _canFocus => _active && _routeCurrent && _controller.isCurrent;
-
-  /// Whether visibility and valid settings permit acquiring a new capture.
-  /// A covered route may restore only its own idle camera beneath a popup.
-  bool get _canRequestCapture =>
-      mounted && _active && (_routeCurrent || _controller.canRestoreCapture) && _validConfiguration && !_controller.isCurrent;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _startSession();
-  }
-
-  /// Starts an independent scanner lifetime with the current desired settings.
-  void _startSession() {
-    _validConfiguration = false;
-    _previewKey = GlobalKey<FrozenPreviewState>();
-    late final BarcodeScannerController controller;
-    controller = BarcodeScannerController(
-      viewId: _nextViewId++,
+    _controller = BarcodeScannerController(
       onScan: (value) => widget.onScan(value),
       onTorchChanged: (value) => widget.onChangeFlashState?.call(value),
-      onError: (error, stack) => _report(controller, error, stack),
+      onError: _report,
       retainPreview: _retainPreview,
     );
-    _controller = controller;
-    controller.setForeground(_routeCurrent);
-    _applyConfiguration();
-    controller.captureState.addListener(_updateCaptureState);
-    unawaited(_initialize(controller));
+    _controller.applyConfiguration(widget._configuration);
+    _controller.captureState.addListener(_updateCaptureState);
+    _controller.initialize();
   }
 
-  /// Releases capture ownership and stops observing the outgoing session.
-  void _disposeController() {
-    _controller.captureState.removeListener(_updateCaptureState);
-    _controller.dispose();
-  }
-
-  /// Applies valid widget settings, reporting invalid settings through [BarcodeScanner.onError].
-  void _applyConfiguration() {
-    try {
-      _controller.applyConfiguration(widget._configuration);
-      _validConfiguration = true;
-    } catch (error, stack) {
-      _controller.reportError(error, stack);
-    }
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncVisibility();
   }
 
   @override
   void didUpdateWidget(covariant BarcodeScanner oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sessionId != widget.sessionId) {
-      _disposeController();
-      _startSession();
-      return;
-    }
-    if (widget._configuration.hasSameSettings(oldWidget._configuration)) return;
-    _applyConfiguration();
-    unawaited(_capture());
+    if (_controller.applyConfiguration(widget._configuration)) _capture();
   }
 
-  /// Rebuilds retained preview and focus controls when capture ownership changes.
+  /// Refreshes preview and focus feedback after an ownership change.
   void _updateCaptureState() {
     // A different scanner can take ownership while its route is being built.
     // Update this route's feedback after that build, without delaying capture.
@@ -190,26 +134,14 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
     }
   }
 
-  /// Observes registration and starts capture once this widget can own the camera.
-  Future<void> _initialize(BarcodeScannerController controller) async {
-    try {
-      await controller.initialize();
-      if (!mounted || controller.isDisposed) return;
-      await _capture();
-    } catch (error, stack) {
-      controller.reportError(error, stack);
-    }
-  }
-
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final size = constraints.biggest;
-      final controller = _controller;
-      final configuration = controller.configuration;
-      final cameraActive = _active && !configuration.cameraPaused;
+      final preview = _controller.preview;
+      if (preview == null) return const ColoredBox(color: Colors.black);
+
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) controller.updateGeometry(size);
+        if (mounted) _controller.updateGeometry(constraints.biggest);
       });
 
       return PopScope<Object?>(
@@ -222,20 +154,20 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
           fit: StackFit.expand,
           children: [
             ValueListenableBuilder(
-              valueListenable: controller.preview,
+              valueListenable: preview,
               builder:
                   (context, preview, _) => CameraPreview(
                     description: preview,
                     frameKey: _previewKey,
-                    canRetainFrame: () => controller.isCurrent,
-                    paused: configuration.cameraPaused || controller.captureState.value == ScannerCaptureState.released,
-                    onError: controller.reportError,
+                    canRetainFrame: () => _controller.isCurrent,
+                    paused: _controller.previewPaused,
+                    onError: _controller.reportError,
                   ),
             ),
             ScannerOverlay(
-              crop: configuration.cropRect ?? const CropRect(),
-              scanning: cameraActive && configuration.scanEnabled,
-              focusEnabled: controller.captureState.value == ScannerCaptureState.ready && _canFocus,
+              crop: _controller.cropRect,
+              scanning: _active && _controller.isScanning,
+              focusEnabled: _active && _controller.canFocus,
               onFocus: () => _focus(false),
               onLockFocus: () => _focus(true),
             ),
@@ -248,52 +180,24 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
   /// Saves this widget's painted pixels before another capture changes the stream.
   Future<void> _retainPreview() async => _previewKey.currentState?.retainFrame();
 
-  /// Forwards a gesture only if this visible widget still owns the camera.
+  /// Requests locked or continuous focus at the crop center for the current owner.
   void _focus(bool locked) {
-    if (!_canFocus) return;
-    final controller = _controller;
-    unawaited(controller.focus(locked: locked).catchError(controller.reportError));
+    if (_active) unawaited(_controller.focus(locked: locked));
   }
 
-  /// Acquires camera ownership and reports startup errors.
-  Future<void> _capture() async {
-    if (!_canRequestCapture) return;
-    final controller = _controller;
-    try {
-      await controller.capture();
-    } catch (error, stack) {
-      controller.reportError(error, stack);
-    }
+  /// Requests camera ownership for an eligible visible scanner.
+  void _capture() {
+    if (_active && !_controller.isCurrent) unawaited(_controller.capture());
   }
 
-  /// Delivers errors outside build, using the latest callback of a live widget.
-  void _report(BarcodeScannerController controller, Object error, StackTrace stack) {
-    void deliver() {
-      if (!mounted || controller.isDisposed) return;
-      if (widget.onError case final callback?) {
-        callback(error);
-      } else {
-        FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stack, library: 'mlkit_scanner'));
-      }
-    }
-
-    if (WidgetsBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => deliver());
+  /// Delivers the error to the current widget callback or Flutter's error reporter.
+  void _report(Object error, StackTrace stack) {
+    if (!mounted) return;
+    if (widget.onError case final callback?) {
+      callback(error);
     } else {
-      scheduleMicrotask(deliver);
+      FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stack, library: 'mlkit_scanner'));
     }
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _syncVisibility();
-  }
-
-  @override
-  void activate() {
-    super.activate();
-    _syncVisibility();
   }
 
   @override
@@ -303,50 +207,50 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
   }
 
   @override
+  void activate() {
+    super.activate();
+    _syncVisibility();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _syncVisibility(deferRelease: false);
     setState(() {});
   }
 
-  /// Keeps preview beneath popups, suspending only recognition until uncovered.
-  /// Hidden pages enter the grace period; background apps stop hardware immediately.
+  /// Adapts camera ownership and recognition to route visibility and app lifecycle.
+  /// A popup suspends recognition while preserving the visible preview. Backgrounding stops the camera.
   void _syncVisibility({bool deferRelease = true}) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final route = ModalRoute.of(context);
     final routeCurrent = route?.isCurrent ?? true;
-    // Keep compatibility with Flutter 3.29; valuesOf was introduced later.
     final active =
-        // ignore: deprecated_member_use
-        TickerMode.of(context) && !{AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.detached}.contains(lifecycle);
-    final routeChanged = _routeCurrent != routeCurrent;
+        TickerMode.valuesOf(context).enabled &&
+        !const {AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.detached}.contains(lifecycle);
+    final routeChanged = _controller.setForeground(routeCurrent);
     if (_active == active && !routeChanged) return;
     _active = active;
-    _routeCurrent = routeCurrent;
-    _controller.setForeground(routeCurrent);
     if (active) {
-      unawaited(_capture());
+      _capture();
     } else if (deferRelease) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _releaseIfHidden());
-    } else {
+    } else if (_controller.isCurrent) {
       // A background app may render no further frame to run a deferred release.
-      if (_controller.isCurrent) {
-        final controller = _controller;
-        unawaited(controller.suspend().catchError(controller.reportError));
-      }
+      unawaited(_controller.suspend());
     }
   }
 
-  /// Releases hidden ownership without stopping the stream during the grace period.
+  /// Releases the camera if this scanner is still hidden at the end of the frame.
   void _releaseIfHidden() {
     if (!mounted || _active || !_controller.isCurrent) return;
-    final controller = _controller;
-    unawaited(controller.release().catchError(controller.reportError));
+    unawaited(_controller.release());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _disposeController();
+    _controller.captureState.removeListener(_updateCaptureState);
+    _controller.dispose();
     super.dispose();
   }
 }

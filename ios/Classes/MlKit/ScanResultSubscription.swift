@@ -2,14 +2,14 @@ import Foundation
 
 /// Cancellable barcode result endpoint whose mutation and delivery require the main thread.
 final class ScanResultSubscription {
-    /// Main-thread result callback, cleared when the subscription is cancelled.
+    /// Called on the main thread with each recognized barcode until cancellation.
     private var onResult: ((ScannerBarcode) -> Void)?
 
     init(_ onResult: @escaping (ScannerBarcode) -> Void) {
         self.onResult = onResult
     }
 
-    /// Cancellation suppresses all subsequent deliveries, including queued results.
+    /// Stops all future callback delivery, including results already queued on the main thread.
     func cancel() {
         onResult = nil
     }

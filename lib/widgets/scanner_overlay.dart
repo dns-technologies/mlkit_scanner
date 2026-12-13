@@ -17,16 +17,16 @@ class ScannerOverlay extends StatefulWidget {
   /// Recognition area whose center also anchors focus feedback.
   final CropRect crop;
 
-  /// Selects the active recognition color for crop corners.
+  /// Whether the crop corners should indicate active recognition.
   final bool scanning;
 
-  /// Whether focus gestures are enabled.
+  /// Whether taps and long presses can change the focus mode.
   final bool focusEnabled;
 
-  /// Requests continuous autofocus at the crop center.
+  /// Called on a tap to request continuous autofocus at the crop center.
   final VoidCallback onFocus;
 
-  /// Requests locked autofocus at the crop center.
+  /// Called on a long press to lock focus at the crop center.
   final VoidCallback onLockFocus;
 
   @override
@@ -38,19 +38,19 @@ class _ScannerOverlayState extends State<ScannerOverlay> with TickerProviderStat
   /// Transient focus feedback that fades away even while focus remains locked.
   late final _circleAnimation = AnimationController(vsync: this, duration: const Duration(seconds: 1));
 
-  /// Shared timeline for the lock's appearance and corner flight.
+  /// Animation progress for the lock icon's appearance and movement to the corner.
   late final _lockAnimation = AnimationController(vsync: this, duration: const Duration(milliseconds: 800));
 
-  /// Fades the lock at its current position when autofocus is restored.
+  /// Fade-out progress for the lock icon when continuous autofocus resumes.
   late final _unlockAnimation = AnimationController(vsync: this, duration: const Duration(milliseconds: 200));
 
-  /// Routes focus animation ticks straight to paint, bypassing widget build and layout.
+  /// Repaint notifications shared by the focus circle and lock icon.
   late final _animations = Listenable.merge([_circleAnimation, _lockAnimation, _unlockAnimation]);
 
-  /// Keeps repeat long presses from restarting a settled lock's flight.
+  /// Whether the most recent focus gesture requested a lock.
   bool _focusLocked = false;
 
-  /// Requests static feedback when the user disables animations.
+  /// Whether the user prefers static focus feedback.
   bool get _disableAnimations => MediaQuery.disableAnimationsOf(context);
 
   @override
@@ -74,7 +74,7 @@ class _ScannerOverlayState extends State<ScannerOverlay> with TickerProviderStat
     }
   }
 
-  /// Restarts the circle for each accepted gesture and forwards its focus mode.
+  /// Shows focus feedback and notifies the listener for the requested focus mode.
   void _focus(bool locked) {
     if (!widget.focusEnabled) return;
     if (_disableAnimations) {
@@ -91,7 +91,7 @@ class _ScannerOverlayState extends State<ScannerOverlay> with TickerProviderStat
     }
   }
 
-  /// Starts a new lock flight or fades the existing lock without moving it back.
+  /// Animates a change in focus mode. Unlocking fades the icon at its current position.
   void _animateLock(bool locked) {
     if (locked && !_focusLocked) {
       _unlockAnimation.reset();
@@ -152,7 +152,7 @@ class _OverlayPainter extends CustomPainter {
   /// Normalized recognition rectangle relative to the current viewport.
   final CropRect crop;
 
-  /// Chooses active or idle crop-corner color.
+  /// Whether the crop corners show the active recognition color.
   final bool scanning;
 
   @override
@@ -184,6 +184,7 @@ class _OverlayPainter extends CustomPainter {
     canvas.restore();
   }
 
+  /// Dims the preview outside the recognition area, including when the area extends beyond the viewport.
   void _drawMask(Canvas canvas, Rect bounds, Rect area) {
     final paint = Paint()..color = const Color(0x78000000);
     final contained =
@@ -228,7 +229,7 @@ class _FocusPainter extends CustomPainter {
   /// Easing shared by the circle pulse and the lock.
   static const _curve = _FocusCurve();
 
-  /// The lock fades in for 300 ms and then flies to the corner for 500 ms.
+  /// Fraction of the lock animation reserved for fading in before the icon moves.
   static const _fadeEnd = .375;
 
   /// Shared focus-circle radius in logical pixels.
@@ -237,7 +238,7 @@ class _FocusPainter extends CustomPainter {
   /// Top and left inset of the settled lock icon, in logical pixels.
   static const _lockOffset = 19.2;
 
-  /// Distance from focus center to the lock's initial center.
+  /// Horizontal distance in logical pixels from the focus point to the lock's initial center.
   static const _lockDistance = 64.0;
 
   /// Lock outline in local icon coordinates, before placement in the preview.

@@ -1,58 +1,117 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+
 import 'ml_kit_channel.dart';
+import 'scanner_consumer.dart';
 import 'scanner_preview.dart';
 
-/// Owns the subscription to one native output lifetime, including its initial snapshot.
+/// Owns the shared preview across captures and native texture lifetimes.
 class ScannerResources {
-  ScannerResources(this.channel, this.preview);
+  ScannerResources(this._channel);
 
-  /// Native preview subscription transport.
-  final MlKitChannel channel;
+  /// Transport shared by successive native preview subscriptions.
+  final MlKitChannel _channel;
 
-  /// Publishes the latest output metadata and its withdrawal.
-  final ValueNotifier<ScannerPreviewDescription?> preview;
+  /// Stable source of texture metadata across camera handoffs and restarts.
+  final _preview = ValueNotifier<ScannerPreviewDescription?>(null);
 
-  /// Completes after the native subscription and its initial snapshot are established.
-  late final Future<void> ready = _subscribe();
+  /// Current output subscription, including one still waiting for its initial snapshot.
+  _PreviewSubscription? _subscription;
 
-  /// Dart listener installed before requesting the initial native snapshot.
-  StreamSubscription<PreviewEvent>? _events;
+  /// Completion of all frame copies that still need access to the current texture.
+  Future<void>? _retention;
 
-  /// Native endpoint handle assigned by the subscription reply.
-  String? _subscriptionId;
+  /// Read-only metadata for the current texture, or null while no output is available.
+  ValueListenable<ScannerPreviewDescription?> get preview => _preview;
 
-  /// Immediately rejects events once resource cleanup begins.
-  bool _closed = false;
+  /// Whether a native preview subscription is starting or already active.
+  bool get allocated => _subscription != null;
 
-  /// Buffers early events so an older subscription reply cannot replace them.
-  Future<void> _subscribe() async {
-    final pending = <String, ScannerPreviewDescription?>{};
-    _events = channel.previewEvents.listen((event) {
-      if (_closed) return;
-      if (_subscriptionId == null) {
-        pending[event.subscriptionId] = event.description;
-      } else if (event.subscriptionId == _subscriptionId) {
-        preview.value = event.description;
-      }
-    });
-    final reply = await channel.subscribePreview();
-    final id = reply.subscriptionId;
-    if (_closed) {
-      await channel.unsubscribePreview(id);
+  /// Opens the shared preview. Concurrent callers share the result and may retry after failure.
+  Future<void> open() async {
+    final current = _subscription ??= _PreviewSubscription(_channel, _preview);
+    try {
+      await current.ready;
+    } catch (_) {
+      if (identical(_subscription, current)) _subscription = null;
+      await current.close();
+      rethrow;
+    }
+  }
+
+  /// Saves the outgoing preview and waits for all outstanding frame copies before the texture can be reused.
+  Future<void> retain(ScannerConsumer? consumer) async {
+    final copyFrame = consumer?.retainPreview;
+    if (consumer == null || consumer.isDisposed || copyFrame == null) {
+      await _retention;
       return;
     }
-    _subscriptionId = id;
-    preview.value = pending.containsKey(id) ? pending[id] : reply.description;
-    pending.clear();
+
+    // A copy callback can request another capture synchronously.
+    final copy = Completer<void>();
+    final previous = _retention;
+    final pending = previous == null ? copy.future : Future.wait<void>([previous, copy.future]);
+    _retention = pending;
+    copy.complete(Future<void>.sync(copyFrame).catchError(consumer.reportError));
+    try {
+      await pending;
+    } finally {
+      if (identical(_retention, pending)) _retention = null;
+    }
+  }
+
+  /// Withdraws metadata immediately and waits for outgoing frame copies.
+  Future<void> close() async {
+    final current = _subscription;
+    _subscription = null;
+    final closing = current?.close();
+    final pending = _retention;
+    _preview.value = null;
+    await Future.wait<void>([if (closing != null) closing, if (pending != null) pending]);
+  }
+
+  /// Releases the notifier after the final shutdown.
+  void dispose() => _preview.dispose();
+}
+
+/// Owns the initial snapshot and updates for a single native output.
+class _PreviewSubscription {
+  _PreviewSubscription(this._channel, this._preview);
+
+  /// Transport for the initial snapshot, metadata events and endpoint cancellation.
+  final MlKitChannel _channel;
+
+  /// Shared destination for metadata belonging to this subscription.
+  final ValueNotifier<ScannerPreviewDescription?> _preview;
+
+  /// Subscription ID shared by the initial snapshot and subsequent preview events.
+  final _id = newScannerId();
+
+  /// Completion of preview startup after the initial snapshot or a newer update has been published.
+  late final Future<void> ready = _subscribe();
+
+  /// Listener for native preview updates, or null once the subscription is closed.
+  StreamSubscription<PreviewEvent>? _events;
+
+  /// Starts preview delivery. An update received during startup takes precedence over the initial snapshot.
+  Future<void> _subscribe() async {
+    var receivedUpdate = false;
+    _events = _channel.previewEvents.listen((event) {
+      if (event.subscriptionId != _id) return;
+      receivedUpdate = true;
+      _preview.value = event.description;
+    });
+    final snapshot = await _channel.subscribePreview(subscriptionId: _id);
+    if (_events != null && !receivedUpdate) _preview.value = snapshot.description;
   }
 
   /// Closes the preview subscription and prevents further event delivery.
   Future<void> close() async {
-    if (_closed) return;
-    _closed = true;
-    unawaited(_events?.cancel());
-    final id = _subscriptionId;
-    if (id != null) await channel.unsubscribePreview(id);
+    final events = _events;
+    if (events == null) return;
+    _events = null;
+    unawaited(events.cancel());
+    await _channel.unsubscribePreview(_id);
   }
 }

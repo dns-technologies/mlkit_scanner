@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner.scanner
 
+import com.dns_technologies.mlkit_scanner.PluginError
 import com.dns_technologies.mlkit_scanner.TexturePluginFixture
 import android.os.Looper
 import io.flutter.plugin.common.MethodChannel
@@ -17,47 +18,74 @@ internal class CaptureLeaseTest {
     @Test fun `closing capture cancels pending operation and completes reply exactly once`() {
         val lease = CaptureLease(ScannerConsumer(1), "capture")
         val result = TexturePluginFixture.Reply()
-        val reply = lease.reply(result)
-        val permission = CompletableDeferred<Boolean>()
-        val work = lease.scope.launch(start = CoroutineStart.UNDISPATCHED) { permission.await() }
+        val cancelled = CompletableDeferred<Unit>()
+        lease.launchCapture(result) {
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled.complete(Unit)
+            }
+        }
+        shadowOf(Looper.getMainLooper()).idle()
         lease.close()
-        assertTrue(work.isCancelled)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(cancelled.isCompleted)
         assertEquals(1, result.replies)
         assertNotNull(result.error)
-        reply.success(null); lease.close()
+        lease.close()
         assertEquals(1, result.replies)
     }
     @Test fun `closing capture revokes its scan subscription`() {
         val lease = CaptureLease(ScannerConsumer(1), "capture")
-        val subscription = ScanLease("1", 0).apply { enabled = true }
-        lease.scanLease = subscription
+        lease.startScan("1", 0)
+        lease.activateScan {}
+        assertEquals("1", lease.activeSubscriptionId)
 
         lease.close()
         lease.close()
 
-        assertTrue(subscription.closed)
-        assertFalse(subscription.enabled)
-        assertNull(lease.scanLease)
+        assertNull(lease.activeSubscriptionId)
+        lease.activateScan { fail("Unexpected restart") }
+    }
+
+    @Test fun `a scan replaced during activation cannot be revived by the old start`() {
+        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        lease.startScan("first", 10)
+        lease.activateScan { lease.startScan("second", 20) }
+
+        assertNull(lease.activeSubscriptionId)
+        lease.updatePendingPeriod(30)
+        lease.activateScan { assertEquals(30, it) }
+        assertEquals("second", lease.activeSubscriptionId)
+        lease.close()
+    }
+
+    @Test fun `a failed start permanently closes its endpoint`() {
+        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        lease.startScan("first", 10)
+        val failure = IllegalStateException("activation")
+        assertSame(failure, runCatching { lease.activateScan { throw failure } }.exceptionOrNull())
+        lease.activateScan { fail("Unexpected retry") }
+        assertNull(lease.activeSubscriptionId)
+        lease.close()
     }
 
     @Test fun `reentrant capture cancellation replies even if the superseded work has not started`() {
         val lease = CaptureLease(ScannerConsumer(1), "capture")
         val thirdResult = TexturePluginFixture.Reply()
-        val third = lease.reply(thirdResult)
-        val first = lease.reply(object : MethodChannel.Result {
+        val first = object : MethodChannel.Result {
             override fun success(result: Any?) = error("unexpected success")
             override fun notImplemented() = error("unexpected notImplemented")
 
             override fun error(code: String, message: String?, details: Any?) {
-                lease.launchCapture(third) { third.success(null) }
+                lease.launchCapture(thirdResult) {}
             }
-        })
+        }
         lease.launchCapture(first) { awaitCancellation() }
         shadowOf(Looper.getMainLooper()).idle()
         val secondResult = TexturePluginFixture.Reply()
-        val second = lease.reply(secondResult)
 
-        lease.launchCapture(second) { second.success(null) }
+        lease.launchCapture(secondResult) {}
         shadowOf(Looper.getMainLooper()).idle()
 
         assertEquals(1, secondResult.replies)
@@ -71,6 +99,54 @@ internal class CaptureLeaseTest {
         val consumer = ScannerConsumer(1)
         val a = CaptureLease(consumer, "a"); val b = CaptureLease(consumer, "b")
         assertNotEquals(a.id, b.id)
-        a.close(); assertFalse(b.closed); b.close()
+        a.close()
+        b.startScan("scan", 0)
+        b.activateScan {}
+        assertEquals("scan", b.activeSubscriptionId)
+        b.close()
+    }
+
+    @Test fun `control acknowledges true only once after the device finishes`() {
+        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val reply = TexturePluginFixture.Reply()
+        val completion = CompletableDeferred<Unit>()
+        lease.launchControl(reply) { completion.await() }
+        assertEquals(0, reply.replies)
+
+        completion.complete(Unit)
+        shadowOf(Looper.getMainLooper()).idle()
+        lease.close()
+
+        assertEquals(1, reply.replies)
+        assertEquals(true, reply.value)
+    }
+
+    @Test fun `a failed control preserves its typed error`() {
+        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val reply = TexturePluginFixture.Reply()
+        lease.launchControl(reply) { throw PluginError.DeviceHasNotZoom }
+        lease.close()
+
+        assertEquals(1, reply.replies)
+        assertEquals(PluginError.DeviceHasNotZoom.errorCode, reply.error)
+    }
+
+    @Test fun `closed capture rejects an immediate control without running its body`() {
+        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val reply = TexturePluginFixture.Reply()
+        lease.close()
+        lease.launchControl(reply) { fail("Unexpected control") }
+
+        assertEquals(1, reply.replies)
+        assertEquals(PluginError.CameraSessionDisposed.errorCode, reply.error)
+    }
+
+    @Test fun `a control that finishes after cancellation cannot report success`() {
+        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val reply = TexturePluginFixture.Reply()
+        lease.launchControl(reply) { lease.close() }
+
+        assertEquals(1, reply.replies)
+        assertEquals(PluginError.CameraSessionDisposed.errorCode, reply.error)
     }
 }

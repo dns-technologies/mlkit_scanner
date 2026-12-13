@@ -19,7 +19,7 @@ struct CameraPreviewDescription: Equatable {
     /// Whether presentation should mirror the delivered buffer horizontally.
     let mirrored: Bool
     /// Current availability of preview frames.
-    var state: State
+    private(set) var state: State
 
     init(textureId: Int64, width: Int, height: Int, state: State, rotationDegrees: Int = 0, mirrored: Bool = false) {
         self.textureId = textureId
@@ -28,5 +28,10 @@ struct CameraPreviewDescription: Equatable {
         self.rotationDegrees = rotationDegrees
         self.mirrored = mirrored
         self.state = state
+    }
+
+    /// Marks the last frame as retained without changing its texture or display geometry.
+    mutating func pause() {
+        state = .paused
     }
 }

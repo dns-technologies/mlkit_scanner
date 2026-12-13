@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
@@ -9,16 +10,22 @@ import '../models/crop_rect.dart';
 import '../models/ios_camera.dart';
 import 'scanner_preview.dart';
 
-/// A native event addressed to its source preview.
+/// Entropy source for capture and subscription identifiers across app restarts.
+final _random = Random.secure();
+
+/// Creates an identifier for one capture or subscription lifetime.
+String newScannerId() => List.generate(4, (_) => _random.nextInt(0x100000000).toRadixString(16).padLeft(8, '0')).join();
+
+/// Barcode or torch event with the identity of the originating capture.
 typedef ScannerEvent<T> =
     ({
       /// Logical consumer identifier associated with the native operation.
       int viewId,
 
-      /// Native camera lease used to reject events after ownership changes.
+      /// Capture identifier, absent when the native event has no owner.
       String? captureId,
 
-      /// Recognition endpoint used to reject results after cancel or restart.
+      /// Recognition subscription identifier, absent for torch events.
       String? subscriptionId,
 
       /// Decoded barcode or torch value.
@@ -43,7 +50,7 @@ final class MlKitChannel {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onPreviewState') {
         try {
-          _previews.add(_decodePreview(call.arguments));
+          _publishPreview(call.arguments);
         } on Object {
           // Malformed native events cannot mutate preview state.
         }
@@ -57,22 +64,28 @@ final class MlKitChannel {
     });
   }
 
-  /// Shared transport instance with a single native callback handler.
+  /// Shared channel instance responsible for native event delivery.
   static MlKitChannel? _instance;
 
-  /// Plugin transport for metadata and commands; video stays native.
+  /// Transport for scanner commands and metadata. Video frames stay on the device.
   final MethodChannel _channel = const MethodChannel('mlkit_channel');
 
-  /// Broadcasts decoded results with their lease and subscription handles.
+  /// Broadcast source for barcodes tagged with capture and subscription IDs.
   final StreamController<ScannerEvent<Barcode>> _scanResultStreamController = StreamController<ScannerEvent<Barcode>>.broadcast();
 
-  /// Broadcasts iOS torch changes with their originating capture handle.
+  /// Broadcast source for iOS torch changes tagged with the originating capture.
   final StreamController<ScannerEvent<bool>> _torchToggleStreamController = StreamController<ScannerEvent<bool>>.broadcast();
 
   /// Synchronous preview metadata notifications.
   final _previews = StreamController<PreviewEvent>.broadcast(sync: true);
 
-  /// Preview metadata changes for all live native output subscriptions.
+  /// Local subscription IDs that receive updates from the shared preview stream.
+  final _previewIds = <String>{};
+
+  /// Native preview subscription ID, valid until the last local listener leaves.
+  String? _previewSource;
+
+  /// Preview metadata changes for all live output subscriptions.
   Stream<PreviewEvent> get previewEvents => _previews.stream;
 
   /// All recognized barcodes, tagged with the native source view.
@@ -81,14 +94,19 @@ final class MlKitChannel {
   /// All iOS torch changes, tagged with the native source view.
   Stream<ScannerEvent<bool>> get torchToggleStream => _torchToggleStreamController.stream;
 
-  /// Decodes the common payload of preview callbacks and subscription replies.
-  PreviewEvent _decodePreview(Object? arguments) {
-    final values = arguments as Map;
+  /// Forwards one native update to every still-subscribed Dart consumer.
+  void _publishPreview(Object? arguments) {
+    if (arguments is! Map || arguments['subscriptionId'] != _previewSource) return;
+    final description = _decodePreview(arguments);
+    for (final id in _previewIds.toList()) {
+      if (_previewIds.contains(id)) _previews.add((subscriptionId: id, description: description));
+    }
+  }
+
+  /// Decodes a preview snapshot. Returns null when the native texture has been withdrawn.
+  ScannerPreviewDescription? _decodePreview(Map values) {
     final description = values['description'];
-    return (
-      subscriptionId: values['subscriptionId'] as String,
-      description: description == null ? null : ScannerPreviewDescription.fromJson(description as Map),
-    );
+    return description == null ? null : ScannerPreviewDescription.fromJson(description as Map);
   }
 
   /// Decodes a view-scoped native event and ignores malformed payloads.
@@ -109,7 +127,7 @@ final class MlKitChannel {
     }
   }
 
-  /// Converts native failures consistently for commands with any return type.
+  /// Runs a channel command and reports platform failures as [ScannerException]s.
   Future<T?> _invokeMethod<T>(String method, [Object? arguments]) async {
     try {
       return await _channel.invokeMethod<T>(method, arguments);
@@ -118,14 +136,14 @@ final class MlKitChannel {
     }
   }
 
-  /// Executes a native command without a return value.
+  /// Runs a command that acknowledges completion without returning data.
   Future<void> _invokeVoidMethod(String method, Object? arguments) => _invokeMethod<void>(method, arguments);
 
   /// Requests a physical camera stop for the specified capture lease.
   Future<void> stopCamera({required String captureId}) => _invokeVoidMethod('pauseCameraMethod', {'captureId': captureId});
 
-  /// Acquires camera ownership and enables recognition for the supplied endpoint, if any.
-  /// The caller owns the endpoints before events or the completion can arrive.
+  /// Acquires the camera with the requested settings and optional recognition subscription.
+  /// Events may arrive before completion. The caller must be ready to accept the supplied IDs.
   Future<void> capture({
     required int viewId,
     required String captureId,
@@ -141,8 +159,8 @@ final class MlKitChannel {
     'delay': configuration.scanDelay,
   });
 
-  /// Applies changed controls in one call; omitted fields retain native values.
-  /// Completes after all requested controls finish, without restarting preview.
+  /// Applies a batch of camera controls without restarting the preview.
+  /// Omitted controls keep their current values. Completion covers all requested changes.
   Future<void> updateCameraSettings({required String captureId, double? zoomRatio, bool? torchEnabled, CropRect? cropRect}) =>
       _invokeVoidMethod('updateCameraSettings', {
         'captureId': captureId,
@@ -151,38 +169,46 @@ final class MlKitChannel {
         if (cropRect != null) 'cropRect': cropRect.toJson(),
       });
 
-  /// Updates the recognition cooldown.
+  /// Sets the minimum interval in milliseconds between successful recognitions.
   Future<void> setScanDelay(int delay, {required String captureId}) =>
       _invokeVoidMethod('setScanDelay', {'delay': delay, 'captureId': captureId});
 
-  /// Starts barcode recognition on the selected preview.
+  /// Starts a recognition subscription with a cooldown of [delay] milliseconds.
   Future<void> startScan(int delay, {required String captureId, required String subscriptionId}) =>
       _invokeVoidMethod('startScan', {'type': 0, 'delay': delay, 'captureId': captureId, 'subscriptionId': subscriptionId});
 
   /// Stops recognition without stopping preview.
   Future<void> cancelScan({required String captureId}) => _invokeVoidMethod('cancelScan', {'captureId': captureId});
 
-  /// Revokes a native lease while keeping the shared camera output warm.
+  /// Releases the specified capture while keeping the camera available for reuse.
   Future<void> release(String id) => _invokeVoidMethod('release', {'captureId': id});
 
-  /// Completes after native camera, analyzer and texture resources are released.
+  /// Releases the camera, analyzer and texture. Completes when native cleanup finishes.
   Future<void> disposeScanner() => _invokeVoidMethod('disposeScanner', null);
 
-  /// Subscribes to preview changes and returns the current metadata.
-  /// A failed subscription leaves no active endpoint.
-  Future<PreviewEvent> subscribePreview() async {
-    final reply = await _invokeMethod<Map>('subscribePreview');
+  /// Subscribes to shared preview changes and returns the initial snapshot.
+  /// Updates can arrive before completion. Reusing an active subscription ID throws [StateError].
+  Future<PreviewEvent> subscribePreview({String? subscriptionId}) async {
+    final id = subscriptionId ?? newScannerId();
+    if (!_previewIds.add(id)) throw StateError('Duplicate preview subscription');
+    final source = _previewSource ??= id;
     try {
-      return _decodePreview(reply);
+      final reply = await _invokeMethod<Map>('subscribePreview', {'subscriptionId': source});
+      if (reply == null) throw const FormatException('Missing preview snapshot');
+      return (subscriptionId: id, description: _decodePreview(reply));
     } catch (_) {
-      final subscriptionId = reply?['subscriptionId'];
-      if (subscriptionId is String) await unsubscribePreview(subscriptionId);
+      await unsubscribePreview(id);
       rethrow;
     }
   }
 
-  /// Removes only the specified preview event endpoint.
-  Future<void> unsubscribePreview(String id) => _invokeVoidMethod('unsubscribePreview', {'subscriptionId': id});
+  /// Removes a local preview subscription. The last removal also ends the native subscription.
+  Future<void> unsubscribePreview(String id) async {
+    if (!_previewIds.remove(id) || _previewIds.isNotEmpty) return;
+    final source = _previewSource;
+    _previewSource = null;
+    await _invokeVoidMethod('unsubscribePreview', {'subscriptionId': source});
+  }
 
   /// Updates viewport mapping without reallocating the shared texture.
   Future<void> updatePreviewGeometry(String id, Size size) =>

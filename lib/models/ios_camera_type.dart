@@ -31,12 +31,12 @@ extension IosCameraTypeCode on IosCameraType {
     IosCameraType.builtInTripleCamera: 5,
   };
 
-  /// Reverse lookup for device types returned by native camera discovery.
+  /// Camera types indexed by their native discovery codes.
   static final _codeToType = {for (final entry in _typeToCode.entries) entry.value: entry.key};
 
-  /// Code of type for transmission over the platform channel.
+  /// Platform code of this camera type.
   int get code => _typeToCode[this]!;
 
-  /// Decodes a supported native camera type; [code] must belong to this mapping.
+  /// Decodes a camera type from a supported platform [code].
   static IosCameraType fromCode(int code) => _codeToType[code]!;
 }

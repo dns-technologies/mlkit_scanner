@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
+import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 import 'package:mlkit_scanner/platform/scanner_consumer.dart';
 import 'package:mlkit_scanner/platform/scanner_preview.dart';
@@ -10,53 +12,53 @@ import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 
 export 'package:mlkit_scanner/platform/scanner_consumer.dart' show ScannerCaptureState;
 
-/// Internal facade for camera ownership, desired settings and recognition callbacks.
+/// Manages one consumer's settings, camera ownership and recognition callbacks.
 ///
-/// Accepts complete camera and recognition settings.
+/// Camera commands report failures through [onError] or Flutter and complete after delivery.
 @internal
 class BarcodeScannerController implements ScannerConsumer {
-  BarcodeScannerController({
-    required this.viewId,
-    this.onError,
-    this.onScan,
-    this.onTorchChanged,
-    this.retainPreview,
-    ScannerConfiguration configuration = const ScannerConfiguration(),
-    ScannerRuntime? runtime,
-  }) : _configuration = configuration,
-       _runtime = runtime ?? ScannerRuntime.instance;
+  BarcodeScannerController({this.onError, this.onScan, this.onTorchChanged, this.retainPreview});
 
-  /// Runtime used for registration and camera operations.
-  final ScannerRuntime _runtime;
+  /// Next controller identifier within this isolate, shared across scanner runtimes.
+  static int _nextId = 0;
 
-  /// Registration shared by initialization and capture, without owning hardware.
-  Future<void>? _registration;
+  /// Runtime for camera commands and preview access after successful registration.
+  ScannerRuntime? _runtime;
 
   @override
-  final int viewId;
+  final int id = _nextId++;
 
-  /// Receives operation failures while this controller is alive.
+  /// Called asynchronously with the original error and stack trace while this session is alive.
   final void Function(Object, StackTrace)? onError;
 
   @override
   final Future<void> Function()? retainPreview;
 
-  /// Desired settings retained independently of current native ownership.
-  ScannerConfiguration _configuration;
+  /// Last locally valid settings, retained across camera handoffs and invalid updates.
+  ScannerConfiguration _configuration = const ScannerConfiguration();
 
-  /// Foreground permission to deliver recognition results.
+  /// Latest invalid input, retained to block new captures and suppress duplicate errors.
+  ScannerConfiguration? _invalidConfiguration;
+
+  /// Retry policy for a native failure of the last locally valid settings.
+  _ConfigurationFailure? _configurationFailure;
+
+  /// Last valid viewport, retained across camera handoffs.
+  Size _geometry = const Size(1, 1);
+
+  /// Whether this consumer is in the foreground and may receive recognition results.
   bool _foreground = true;
 
-  /// Receives admitted barcode results.
+  /// Called with each barcode accepted for this consumer's active subscription.
   final ValueChanged<Barcode>? onScan;
 
-  /// Receives native torch changes.
+  /// Called with the new torch state when the camera reports a change.
   final ValueChanged<bool>? onTorchChanged;
 
-  /// Publishes ownership changes without exposing a writable notifier.
-  final _captureState = ValueNotifier(ScannerCaptureState.released);
+  /// Observable ownership and control readiness for this consumer.
+  final _captureState = ValueNotifier(ScannerCaptureState.initial);
 
-  /// Synchronous guard against commands or events after dispose is requested.
+  /// Whether disposal has begun and the controller must ignore further commands and events.
   bool _disposed = false;
 
   @override
@@ -65,22 +67,56 @@ class BarcodeScannerController implements ScannerConsumer {
   @override
   ScannerConfiguration get configuration => _foreground ? _configuration : _configuration.copyWith(scanEnabled: false);
 
-  /// Observable camera ownership and control readiness.
+  @override
+  bool get cameraPaused => _configuration.cameraPaused;
+
+  @override
+  bool get isScanning => _foreground && _configuration.recognitionEnabled && isCurrent;
+
+  /// Whether the preview should hold its own frame instead of showing the shared stream.
+  bool get previewPaused => cameraPaused || !isCurrent;
+
+  /// Recognition and focus area from the last locally valid settings.
+  CropRect get cropRect => _configuration.effectiveCropRect;
+
+  /// Whether the current capture accepts focus gestures, including during a short manual pause.
+  bool get canFocus => _foreground && _captureState.value == ScannerCaptureState.ready && isCurrent;
+
+  @override
+  bool get canStartCapture {
+    if (_runtime == null || _disposed || _invalidConfiguration != null || configurationRejected) return false;
+    // A covered route may restore its own idle camera but cannot take over another scanner.
+    return _foreground || canRestoreCapture;
+  }
+
+  @override
+  bool get configurationRejected => _configurationFailure != null;
+
+  @override
+  Size get geometry => _geometry;
+
+  @override
   ValueListenable<ScannerCaptureState> get captureState => _captureState;
 
-  /// Shared texture metadata; callers can observe but cannot replace the output.
-  ValueListenable<ScannerPreviewDescription?> get preview => _runtime.preview;
+  /// Shared texture metadata, available only after successful registration.
+  ValueListenable<ScannerPreviewDescription?>? get preview => _runtime?.preview;
 
   /// Whether this controller owns a capture that still admits camera operations.
-  bool get isCurrent => _runtime.isCurrent(this);
+  bool get isCurrent => _runtime?.isCurrent(this) ?? false;
 
   /// Whether this controller may restore capture as the last owner of an idle camera.
-  bool get canRestoreCapture => _runtime.canRestoreCapture(this);
+  bool get canRestoreCapture => _runtime?.canRestoreCapture(this) ?? false;
 
-  /// Registers this consumer once; capture remains a separate operation.
-  Future<void> initialize() {
-    if (_disposed) return Future<void>.value();
-    return _registration ??= _runtime.register(this);
+  /// Registers once with the shared or supplied runtime. Failed registration leaves camera commands disabled.
+  void initialize({ScannerRuntime? runtime}) {
+    if (_disposed || _runtime != null) return;
+    try {
+      final target = runtime ?? ScannerRuntime.instance;
+      target.register(this);
+      _runtime = target;
+    } catch (error, stack) {
+      unawaited(reportError(error, stack));
+    }
   }
 
   /// Unregisters this controller and releases its capture if selected.
@@ -90,7 +126,7 @@ class BarcodeScannerController implements ScannerConsumer {
 
     _disposed = true;
     unawaited(
-      _runtime.unregister(this).catchError((Object error, StackTrace stack) {
+      _runtime?.unregister(this).catchError((Object error, StackTrace stack) {
         FlutterError.reportError(
           FlutterErrorDetails(
             exception: error,
@@ -123,58 +159,111 @@ class BarcodeScannerController implements ScannerConsumer {
   @override
   void setCaptureState(ScannerCaptureState state) {
     if (_disposed) return;
+    if (state == ScannerCaptureState.released && _configurationFailure == _ConfigurationFailure.transient) {
+      _configurationFailure = null;
+    }
     _captureState.value = state;
   }
 
-  /// Suspends recognition without releasing capture or altering retained intent.
-  void setForeground(bool foreground) {
-    if (_disposed || _foreground == foreground) return;
+  /// Returns whether foreground visibility changed. Covering a scanner preserves its preview and scan preference.
+  bool setForeground(bool foreground) {
+    if (_disposed || _foreground == foreground) return false;
     _foreground = foreground;
-    _runtime.configurationChanged(this);
+    _notifyConfigurationChanged();
+    return true;
   }
 
   @override
-  void reportError(Object error, StackTrace stack) {
+  Future<void> reportError(Object error, StackTrace stack) => Future<void>.microtask(() {
     if (_disposed) return;
     if (onError case final callback?) {
       callback(error, stack);
     } else {
       FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stack, library: 'mlkit_scanner'));
     }
+  });
+
+  /// Returns true when settings change or valid input replaces an invalid request.
+  /// Invalid input blocks new captures and leaves the active capture's settings intact.
+  bool applyConfiguration(ScannerConfiguration next) {
+    if (_disposed) return false;
+    final changed = !_configuration.hasSameSettings(next);
+    if (!changed && _invalidConfiguration == null) return false;
+    try {
+      next.validate(defaultTargetPlatform);
+    } catch (error, stack) {
+      if (_invalidConfiguration?.hasSameSettings(next) == true) return false;
+      _invalidConfiguration = next;
+      unawaited(reportError(error, stack));
+      return false;
+    }
+
+    _invalidConfiguration = null;
+    if (changed) {
+      _configuration = next;
+      _configurationFailure = null;
+      _notifyConfigurationChanged();
+    }
+    return true;
   }
 
-  /// Validates and publishes one complete snapshot, including nullable resets.
-  /// No state is changed if any setting is invalid.
-  void applyConfiguration(ScannerConfiguration next) {
-    if (_disposed) return;
-    RangeError.checkValueInInterval(next.scanDelay, 0, 0x7fffffff, 'scanDelay');
-    if (!next.zoomRatio.isFinite || next.zoomRatio <= 0) {
-      throw ArgumentError.value(next.zoomRatio, 'zoomRatio');
+  /// Requests an update for the active capture and reports failures to schedule it.
+  void _notifyConfigurationChanged() {
+    try {
+      _runtime?.configurationChanged(this);
+    } catch (error, stack) {
+      unawaited(reportError(error, stack));
     }
-    final crop = next.cropRect;
-    if (crop != null && !crop.isValid) {
-      throw ArgumentError.value(crop, 'cropRect');
-    }
-    if (next.iosCamera != null && defaultTargetPlatform != TargetPlatform.iOS) {
-      throw UnsupportedError('Camera selection is only supported on iOS');
-    }
-    if (_configuration.hasSameSettings(next)) return;
-    _configuration = next;
-    _runtime.configurationChanged(this);
+  }
+
+  @override
+  void rejectConfiguration(ScannerConfiguration attempted, Object error) {
+    if (_disposed || !configuration.hasSameSettings(attempted)) return;
+    _configurationFailure = switch (error) {
+      ZoomUnavailableException() || FlashUnavailableException() || InvalidArgumentsException() => _ConfigurationFailure.unsupported,
+      _ => _ConfigurationFailure.transient,
+    };
   }
 
   /// Acquires camera ownership, revoking the previous owner's capture immediately.
-  Future<void> capture() => _runtime.capture(this);
+  Future<void> capture() => _run((runtime) => runtime.capture(this));
 
   /// Releases ownership while keeping the camera available for a successor.
-  Future<void> release() => _runtime.release(this);
+  Future<void> release() => _run((runtime) => runtime.release(this));
 
   /// Revokes capture and awaits a physical camera stop.
-  Future<void> suspend() => _runtime.suspend(this);
+  Future<void> suspend() => _run((runtime) => runtime.suspend(this));
 
-  /// Applies a focus request only while this controller owns the camera.
-  Future<void> focus({required bool locked}) => _runtime.focus(this, locked: locked);
+  /// Applies a focus request to the foreground capture when controls are ready.
+  Future<void> focus({required bool locked}) {
+    if (!canFocus) return Future.value();
+    return _run((runtime) => runtime.focus(this, locked: locked));
+  }
 
-  /// Retains layout dimensions for recognition and focus mapping.
-  void updateGeometry(Size size) => _runtime.updateGeometry(this, size);
+  /// Runs a camera command for a registered controller and delivers any failure to its error handler.
+  Future<void> _run(Future<void> Function(ScannerRuntime) command) async {
+    final runtime = _runtime;
+    if (_disposed || runtime == null) return;
+    try {
+      await command(runtime);
+    } catch (error, stack) {
+      await reportError(error, stack);
+    }
+  }
+
+  /// Saves the latest finite, nonempty viewport for recognition and focus mapping.
+  void updateGeometry(Size size) {
+    if (_disposed || size == _geometry || size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
+    _geometry = size;
+    _notifyConfigurationChanged();
+  }
+}
+
+/// Retry policy for a rejected configuration.
+enum _ConfigurationFailure {
+  /// A new capture can retry these settings after the current capture ends.
+  transient,
+
+  /// Retry requires changed settings or an explicit session restart.
+  unsupported,
 }

@@ -10,7 +10,9 @@ import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 import 'package:mlkit_scanner/utils/mlkit_utils.dart';
 import '../support/runtime_harness.dart';
 
-void main() {
+void main() => group('$ScannerRuntime', _runtimeTests);
+
+void _runtimeTests() {
   group('configuration', () {
     TestWidgetsFlutterBinding.ensureInitialized();
     late RuntimeHarness h;
@@ -18,7 +20,7 @@ void main() {
     tearDown(() => h.dispose());
 
     test('camera updates send only changed settings in one call scoped to the current lease', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       await h.runtime.capture(a);
       h.calls.clear();
 
@@ -27,7 +29,7 @@ void main() {
 
       expect(h.methods, ['updateCameraSettings']);
       expect(h.calls.single.arguments, {
-        'captureId': h.leases[1],
+        'captureId': h.leases[a.id],
         'zoomRatio': 3.0,
         'torchEnabled': true,
         'cropRect': const CropRect(scaleWidth: .5).toJson(),
@@ -40,12 +42,12 @@ void main() {
       await a.configure(zoomRatio: 4);
       await RuntimeHarness.flush();
       expect(h.methods, ['updateCameraSettings']);
-      expect(h.calls.single.arguments, {'captureId': h.leases[1], 'zoomRatio': 4.0});
+      expect(h.calls.single.arguments, {'captureId': h.leases[a.id], 'zoomRatio': 4.0});
     });
 
     test('inactive configuration is restored by a single complete capture snapshot', () async {
-      final a = h.controller(1);
-      final b = h.controller(2);
+      final a = h.controller();
+      final b = h.controller();
       await h.runtime.capture(a);
       await h.runtime.capture(b);
       h.calls.clear();
@@ -56,16 +58,32 @@ void main() {
       expect(h.calls, isEmpty);
       await h.runtime.capture(a);
       final resume = h.calls.singleWhere((c) => c.method == 'capture');
-      expect(resume.arguments, containsPair('captureId', h.leases[1]));
-      expect(resume.arguments, containsPair('viewId', 1));
+      expect(resume.arguments, containsPair('captureId', h.leases[a.id]));
+      expect(resume.arguments, containsPair('viewId', a.id));
       expect((resume.arguments as Map)['configuration'], allOf(containsPair('zoomRatio', 3.0), containsPair('torchEnabled', true)));
       expect(resume.arguments, containsPair('delay', 250));
       expect(h.methods, isNot(contains('startScan')));
       expect(h.methods, isNot(contains('pauseCameraMethod')));
     });
 
+    test('capture uses the latest layout measured while retaining the outgoing preview', () async {
+      final incoming = h.controller();
+      final outgoing = BarcodeScannerController(retainPreview: () async => incoming.updateGeometry(const Size(480, 640)));
+      h.controllers.add(outgoing);
+      outgoing.initialize();
+      await outgoing.capture();
+      incoming.updateGeometry(const Size(320, 480));
+      h.calls.clear();
+
+      await incoming.capture();
+
+      final capture = h.calls.singleWhere((call) => call.method == 'capture');
+      expect(capture.arguments, containsPair('geometry', {'width': 480, 'height': 640}));
+      expect(h.methods, isNot(contains('updatePreviewGeometry')));
+    });
+
     test('changes before startup are folded into its full snapshot', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       final capture = h.runtime.capture(a);
       await a.configure(zoomRatio: 3);
       await a.configure(torchEnabled: !a.configuration.torchEnabled);
@@ -75,8 +93,39 @@ void main() {
       expect(h.methods, isNot(contains('updateCameraSettings')));
     });
 
+    test('synchronous settings and focus changes send only their latest values in order', () async {
+      final controller = h.controller();
+      await controller.capture();
+      h.calls.clear();
+
+      controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 2));
+      final first = controller.focus(locked: true);
+      controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 3, torchEnabled: true));
+      final last = controller.focus(locked: false);
+      await Future.wait([first, last]);
+
+      expect(h.methods, ['updateCameraSettings', 'focus']);
+      expect(h.calls.first.arguments, {'captureId': h.leases[controller.id], 'zoomRatio': 3.0, 'torchEnabled': true});
+      expect(h.calls.last.arguments, {'captureId': h.leases[controller.id], 'locked': false});
+    });
+
+    test('handoff discards settings and focus scheduled by the previous owner', () async {
+      final a = h.controller();
+      final b = h.controller();
+      await a.capture();
+      h.calls.clear();
+
+      a.applyConfiguration(const ScannerConfiguration(zoomRatio: 2));
+      final focus = a.focus(locked: true);
+      await b.capture();
+      await focus;
+
+      expect(h.methods, ['release', 'capture']);
+      expect(h.calls.last.arguments, containsPair('viewId', b.id));
+    });
+
     test('busy control coalesces intermediate states and applies the latest value', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       await h.runtime.capture(a);
       h.calls.clear();
       final ack = Completer<void>();
@@ -97,7 +146,7 @@ void main() {
     });
 
     test('pending batch restores all settings when intent returns to the acknowledged snapshot', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       await h.runtime.capture(a);
       h.calls.clear();
       final ack = Completer<void>();
@@ -117,8 +166,8 @@ void main() {
       await RuntimeHarness.flush();
       expect(h.methods, ['updateCameraSettings', 'updateCameraSettings']);
       expect(h.calls.map((call) => call.arguments), [
-        {'captureId': h.leases[1], 'zoomRatio': 2.0, 'torchEnabled': true},
-        {'captureId': h.leases[1], 'zoomRatio': 1.0, 'torchEnabled': false},
+        {'captureId': h.leases[a.id], 'zoomRatio': 2.0, 'torchEnabled': true},
+        {'captureId': h.leases[a.id], 'zoomRatio': 1.0, 'torchEnabled': false},
       ]);
     });
 
@@ -130,7 +179,7 @@ void main() {
         if (call.method == 'updateCameraSettings') await settings.future;
         return null;
       };
-      final a = h.controller(1);
+      final a = h.controller();
       await a.configure(zoomRatio: 2);
       var completed = false;
       final capture = h.runtime.capture(a).then((_) => completed = true);
@@ -145,7 +194,7 @@ void main() {
       await RuntimeHarness.flush();
       expect(h.methods, containsAllInOrder(['capture', 'updateCameraSettings']));
       expect(h.calls.singleWhere((call) => call.method == 'updateCameraSettings').arguments, {
-        'captureId': h.leases[1],
+        'captureId': h.leases[a.id],
         'zoomRatio': 4.0,
         'torchEnabled': true,
         'cropRect': const CropRect(scaleWidth: .5).toJson(),
@@ -159,7 +208,7 @@ void main() {
     });
 
     test('one failed reconciliation reports once and a later update can recover', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       await h.runtime.capture(a);
       final ack = Completer<void>();
       h.handler = (call) async {
@@ -179,8 +228,95 @@ void main() {
       );
     });
 
+    test('focus and geometry do not retry rejected settings, even when queued before the failure', () async {
+      final controller = h.controller();
+      await controller.capture();
+      h.calls.clear();
+      final pending = Completer<void>();
+      h.handler = (call) async {
+        if (call.method == 'updateCameraSettings') await pending.future;
+        if (call.method == 'capture') throw PlatformException(code: '6');
+        return null;
+      };
+
+      await controller.configure(zoomRatio: 20);
+      await RuntimeHarness.flush();
+      controller.updateGeometry(const Size(100, 200));
+      final focus = controller.focus(locked: true);
+      pending.completeError(PlatformException(code: '6'));
+      await focus;
+      controller.updateGeometry(const Size(200, 300));
+      await controller.focus(locked: false);
+      await controller.configure(zoomRatio: 20);
+      await RuntimeHarness.flush();
+      expect(h.errors, hasLength(1));
+      expect(h.methods, isNot(contains('capture')));
+      expect(h.methods.where((method) => method == 'updateCameraSettings'), hasLength(1));
+
+      h.handler = null;
+      await controller.configure(zoomRatio: 2);
+      await RuntimeHarness.flush();
+      final retry = h.calls.singleWhere((call) => call.method == 'capture');
+      expect(retry.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
+      expect(retry.arguments, containsPair('geometry', {'width': 200.0, 'height': 300.0}));
+    });
+
+    test('a transient control failure can recover on a new capture without changing settings', () async {
+      final controller = h.controller();
+      await controller.capture();
+      h.handler = (call) async {
+        if (call.method == 'updateCameraSettings') throw PlatformException(code: '9');
+        return null;
+      };
+      await controller.configure(zoomRatio: 2);
+      await RuntimeHarness.flush();
+      await controller.focus(locked: true);
+      expect(h.methods.where((method) => method == 'capture'), hasLength(1));
+      expect(h.errors, hasLength(1));
+
+      await controller.release();
+      await controller.capture();
+      expect(controller.captureState.value, ScannerCaptureState.ready);
+      expect(h.methods.where((method) => method == 'capture'), hasLength(2));
+      expect(h.calls.last.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
+    });
+
+    test('a rejected zoom does not prevent recognition from stopping behind a popup', () async {
+      final controller = h.controller(scanning: true);
+      await controller.capture();
+      h.handler = (call) async {
+        if (call.method == 'updateCameraSettings') throw PlatformException(code: '6');
+        return null;
+      };
+      await controller.configure(zoomRatio: 20);
+      await RuntimeHarness.flush();
+      h.calls.clear();
+      controller.setForeground(false);
+      await RuntimeHarness.flush();
+      expect(h.methods, ['cancelScan']);
+      expect(h.errors, hasLength(1));
+    });
+
+    test('a correction made during startup survives the previous native rejection', () async {
+      final controller = h.controller();
+      final pending = Completer<void>();
+      h.handler = (call) async {
+        if (call.method == 'capture') await pending.future;
+        return null;
+      };
+      final capture = controller.capture();
+      await RuntimeHarness.flush();
+      await controller.configure(zoomRatio: 2);
+      h.handler = null;
+      pending.completeError(PlatformException(code: '6'));
+      await capture;
+      expect(controller.captureState.value, ScannerCaptureState.ready);
+      expect(h.errors, hasLength(1));
+      expect(h.calls.last.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
+    });
+
     test('a corrected configuration is applied after a pending update fails', () async {
-      final controller = h.controller(1);
+      final controller = h.controller();
       await controller.capture();
       h.calls.clear();
       final pending = Completer<void>();
@@ -204,19 +340,17 @@ void main() {
       expect(h.calls.last.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
     });
 
-    test('a synchronous settings correction from the error handler runs in the current queue', () async {
+    test('the error handler can correct settings before the next camera command', () async {
       final errors = <Object>[];
       late final BarcodeScannerController controller;
       controller = BarcodeScannerController(
-        viewId: 1,
-        runtime: h.runtime,
         onError: (error, stack) {
           errors.add(error);
           controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 3));
         },
       );
       h.controllers.add(controller);
-      await controller.initialize();
+      controller.initialize();
       await controller.capture();
       h.calls.clear();
       h.handler = (call) async {
@@ -233,19 +367,17 @@ void main() {
       expect(h.calls.last.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
     });
 
-    test('synchronous disposal from the error handler cancels a pending settings correction', () async {
+    test('disposing in the error handler cancels a pending settings correction', () async {
       final errors = <Object>[];
       late final BarcodeScannerController controller;
       controller = BarcodeScannerController(
-        viewId: 1,
-        runtime: h.runtime,
         onError: (error, stack) {
           errors.add(error);
           controller.dispose();
         },
       );
       h.controllers.add(controller);
-      await controller.initialize();
+      controller.initialize();
       await controller.capture();
       h.calls.clear();
       final pending = Completer<void>();
@@ -271,7 +403,7 @@ void main() {
     });
 
     test('focus waits for the corrected configuration after a settings update fails', () async {
-      final controller = h.controller(1);
+      final controller = h.controller();
       await controller.capture();
       h.calls.clear();
       final pending = Completer<void>();
@@ -306,7 +438,7 @@ void main() {
     });
 
     test('a failed configuration is retried only after settings change', () async {
-      final controller = h.controller(1);
+      final controller = h.controller();
       await controller.capture();
       h.calls.clear();
       final pending = Completer<void>();
@@ -338,9 +470,9 @@ void main() {
       addTearDown(() {
         if (!frame.isCompleted) frame.complete();
       });
-      final controller = BarcodeScannerController(viewId: 1, runtime: h.runtime, retainPreview: () => frame.future);
+      final controller = BarcodeScannerController(retainPreview: () => frame.future);
       h.controllers.add(controller);
-      await controller.initialize();
+      controller.initialize();
       await controller.capture();
       h.calls.clear();
       h.handler = (call) async {
@@ -361,7 +493,7 @@ void main() {
     });
 
     test('disabled recognition retains delay in Dart and applies it once when started', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       await h.runtime.capture(a);
       h.calls.clear();
       await a.configure(scanDelay: 100);
@@ -382,7 +514,7 @@ void main() {
     });
 
     test('delay changed during scan startup is reconciled after its acknowledgment', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       await h.runtime.capture(a);
       h.calls.clear();
       final started = Completer<void>();
@@ -403,7 +535,7 @@ void main() {
     });
 
     test('starting recognition during a Dart-only update is not lost at drain completion', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       await h.runtime.capture(a);
       h.calls.clear();
       final delay = a.configure(scanDelay: 100);
@@ -416,7 +548,7 @@ void main() {
 
     test('settings arriving around the initial activation acknowledgment are always applied', () async {
       for (var microtasks = 0; microtasks <= 24; microtasks++) {
-        final a = h.controller(microtasks + 1);
+        final a = h.controller();
         h.calls.clear();
         void updateAfter(int remaining) {
           if (remaining == 0) {
@@ -447,29 +579,92 @@ void main() {
     setUp(() => h = RuntimeHarness());
     tearDown(() => h.dispose());
 
+    test('events must match the consumer even with valid capture and subscription ids', () async {
+      final scans = <Barcode>[];
+      final torch = <bool>[];
+      final a = h.controller(scanning: true, onScan: scans.add, onTorchChanged: torch.add);
+      await a.capture();
+
+      final other = h.controller();
+      await h.event(other.id, 'wrong view', captureId: h.leases[a.id]);
+      expect(scans, isEmpty);
+      expect(torch, isEmpty);
+      await h.event(a.id, 'current');
+      expect(scans.single.rawValue, 'current');
+      expect(torch, [true]);
+    });
+
+    test('disabling and re-enabling a busy scan never reopens its old subscription', () async {
+      final scans = <Barcode>[];
+      final a = h.controller(scanning: true, onScan: scans.add);
+      await a.capture();
+      final capture = h.leases[a.id]!;
+      final old = h.scans[capture]!;
+      final control = Completer<void>();
+      h.handler = (call) async {
+        if (call.method == 'updateCameraSettings') await control.future;
+        return null;
+      };
+
+      await a.configure(zoomRatio: 2);
+      await a.configure(scanEnabled: false);
+      await a.configure(scanEnabled: true);
+      await h.event(a.id, 'waiting', subscriptionId: old);
+      control.complete();
+      await RuntimeHarness.flush();
+      await h.event(a.id, 'stale', subscriptionId: old);
+      await h.event(a.id, 'fresh');
+
+      expect(h.scans[capture], isNot(old));
+      expect(h.methods.where((method) => method == 'startScan'), hasLength(1));
+      expect(scans.single.rawValue, 'fresh');
+    });
+
+    test('a rejected scan subscription stops accepting events until a successful retry', () async {
+      final scans = <Barcode>[];
+      final a = h.controller(onScan: scans.add);
+      await a.capture();
+      h.handler = (call) async {
+        if (call.method == 'startScan') throw PlatformException(code: 'failed');
+        return null;
+      };
+
+      await a.configure(scanEnabled: true);
+      await RuntimeHarness.flush();
+      expect(h.errors, hasLength(1));
+      await h.event(a.id, 'rejected');
+      expect(scans, isEmpty);
+
+      h.handler = null;
+      await a.configure(scanDelay: 50);
+      await RuntimeHarness.flush();
+      await h.event(a.id, 'new');
+      expect(scans.single.rawValue, 'new');
+    });
+
     test('handoff from A to B and back to A only releases and captures at each switch', () async {
       final results = <String?>[];
-      final a = h.controller(1, scanning: true, onScan: (barcode) => results.add(barcode.rawValue));
-      final b = h.controller(2, scanning: true);
+      final a = h.controller(scanning: true, onScan: (barcode) => results.add(barcode.rawValue));
+      final b = h.controller(scanning: true);
       await h.runtime.capture(a);
-      final originalCapture = h.leases[1];
+      final originalCapture = h.leases[a.id];
       final originalScan = h.scans[originalCapture];
       h.calls.clear();
 
       await h.runtime.capture(b);
       await h.runtime.capture(a);
-      await h.event(1, 'old', captureId: originalCapture, subscriptionId: originalScan);
-      await h.event(1, 'current');
+      await h.event(a.id, 'old', captureId: originalCapture, subscriptionId: originalScan);
+      await h.event(a.id, 'current');
 
       expect(h.methods, ['release', 'capture', 'release', 'capture']);
       expect(results, ['current']);
-      expect(h.leases[1], isNot(originalCapture));
-      expect(h.scans[h.leases[1]], isNot(originalScan));
+      expect(h.leases[a.id], isNot(originalCapture));
+      expect(h.scans[h.leases[a.id]], isNot(originalScan));
     });
 
     test('handoff bypasses unfinished old controls and suppresses late errors', () async {
-      final a = h.controller(1);
-      final b = h.controller(2);
+      final a = h.controller();
+      final b = h.controller();
       await h.runtime.capture(a);
       final old = Completer<void>();
       h.handler = (call) async {
@@ -487,29 +682,109 @@ void main() {
       expect(h.calls.where((call) => call.method == 'updateCameraSettings'), hasLength(1));
     });
 
+    test('disposing the incoming owner during frame retention preserves the current capture', () async {
+      final incoming = h.controller();
+      final current = BarcodeScannerController(retainPreview: () async => incoming.dispose());
+      h.controllers.add(current);
+      current.initialize();
+      await current.capture();
+      h.calls.clear();
+
+      await incoming.capture();
+
+      expect(current.isCurrent, isTrue);
+      expect(current.captureState.value, ScannerCaptureState.ready);
+      expect(h.calls, isEmpty);
+    });
+
+    test('invalid settings during frame retention prevent the incoming capture from taking ownership', () async {
+      final incoming = h.controller();
+      final current = BarcodeScannerController(
+        retainPreview: () async => incoming.applyConfiguration(const ScannerConfiguration(zoomRatio: 0)),
+      );
+      h.controllers.add(current);
+      current.initialize();
+      await current.capture();
+      h.calls.clear();
+
+      await incoming.capture();
+
+      expect(h.errors.single.exception, isArgumentError);
+      expect(current.isCurrent, isTrue);
+      expect(incoming.captureState.value, ScannerCaptureState.initial);
+      expect(h.calls, isEmpty);
+    });
+
+    test('a capture requested from frame retention supersedes the original handoff', () async {
+      final b = h.controller();
+      final c = h.controller();
+      final copy = Completer<void>();
+      late Future<void> lastCapture;
+      var requested = false;
+      final a = BarcodeScannerController(
+        retainPreview: () {
+          if (requested) return Future.value();
+          requested = true;
+          lastCapture = c.capture();
+          return copy.future;
+        },
+      );
+      h.controllers.add(a);
+      a.initialize();
+      await a.capture();
+
+      final handoff = b.capture();
+      await RuntimeHarness.flush();
+      expect(h.leases, isNot(contains(c.id)));
+      copy.complete();
+      await Future.wait([handoff, lastCapture]);
+
+      expect(c.isCurrent, isTrue);
+      expect(c.captureState.value, ScannerCaptureState.ready);
+      expect(b.captureState.value, ScannerCaptureState.initial);
+      expect(h.leases, isNot(contains(b.id)));
+    });
+
+    test('a release listener can select a third owner without leaving the second starting', () async {
+      final a = h.controller();
+      final b = h.controller();
+      final c = h.controller();
+      await a.capture();
+      late Future<void> lastCapture;
+      a.captureState.addListener(() {
+        if (a.captureState.value == ScannerCaptureState.released) lastCapture = c.capture();
+      });
+
+      await b.capture();
+      await lastCapture;
+      expect(b.captureState.value, ScannerCaptureState.released);
+      expect(c.captureState.value, ScannerCaptureState.ready);
+      expect(h.leases, isNot(contains(b.id)));
+    });
+
     test('rapid A B A starts only the latest desired owner', () async {
-      final a = h.controller(1);
-      final b = h.controller(2);
+      final a = h.controller();
+      final b = h.controller();
       await h.runtime.capture(a);
       h.calls.clear();
       await Future.wait([h.runtime.capture(b), h.runtime.capture(a)]);
       expect(h.runtime.isCurrent(a), isTrue);
       final captures = h.calls.where((c) => c.method == 'capture');
       expect(captures, hasLength(1));
-      expect(captures.single.arguments, containsPair('captureId', h.leases[1]));
+      expect(captures.single.arguments, containsPair('captureId', h.leases[a.id]));
     });
 
     test('a late capture reply does not restore the previous owner', () async {
-      final a = h.controller(1);
-      final b = h.controller(2);
+      final a = h.controller();
+      final b = h.controller();
       final activation = Completer<void>();
       h.handler = (call) async {
-        if (call.method == 'capture' && (call.arguments as Map)['viewId'] == 1) await activation.future;
+        if (call.method == 'capture' && (call.arguments as Map)['viewId'] == a.id) await activation.future;
         return null;
       };
       final old = h.runtime.capture(a);
       await RuntimeHarness.flush();
-      final oldId = h.leases[1];
+      final oldId = h.leases[a.id];
       await h.runtime.capture(b);
       await old;
       expect(h.calls.where((c) => c.method == 'release').single.arguments, {'captureId': oldId});
@@ -524,23 +799,23 @@ void main() {
 
     test('A B A rejects the original A subscription and accepts the new one', () async {
       final results = <String?>[];
-      final a = h.controller(1, scanning: true, onScan: (barcode) => results.add(barcode.rawValue));
-      final b = h.controller(2, scanning: true);
+      final a = h.controller(scanning: true, onScan: (barcode) => results.add(barcode.rawValue));
+      final b = h.controller(scanning: true);
       await h.runtime.capture(a);
-      final oldLease = h.leases[1]!;
+      final oldLease = h.leases[a.id]!;
       final oldScan = h.scans[oldLease]!;
       await h.runtime.capture(b);
       await h.runtime.capture(a);
-      await h.event(1, 'obsolete', captureId: oldLease, subscriptionId: oldScan);
-      await h.event(1, 'current');
+      await h.event(a.id, 'obsolete', captureId: oldLease, subscriptionId: oldScan);
+      await h.event(a.id, 'current');
       expect(results, ['current']);
     });
 
     test('scan cancellation revokes delivery immediately while another control waits', () async {
       final results = <String?>[];
-      final a = h.controller(1, scanning: true, onScan: (barcode) => results.add(barcode.rawValue));
+      final a = h.controller(scanning: true, onScan: (barcode) => results.add(barcode.rawValue));
       await h.runtime.capture(a);
-      final oldScan = h.scans[h.leases[1]]!;
+      final oldScan = h.scans[h.leases[a.id]]!;
       final zoom = Completer<void>();
       h.handler = (call) async {
         if (call.method == 'updateCameraSettings') await zoom.future;
@@ -548,19 +823,19 @@ void main() {
       };
       await a.configure(zoomRatio: 2);
       await a.configure(scanEnabled: false);
-      await h.event(1, 'stale');
+      await h.event(a.id, 'stale');
       expect(results, isEmpty);
       await a.configure(scanEnabled: true, scanDelay: 0);
       zoom.complete();
       await RuntimeHarness.flush();
-      await h.event(1, 'still stale', subscriptionId: oldScan);
-      await h.event(1, 'fresh');
+      await h.event(a.id, 'still stale', subscriptionId: oldScan);
+      await h.event(a.id, 'fresh');
       expect(results, ['fresh']);
     });
 
     test('terminal disposal cleans all consumers and hardware after release fails', () async {
-      final a = h.controller(1);
-      final b = h.controller(2);
+      final a = h.controller();
+      final b = h.controller();
       await h.runtime.capture(a);
       await h.runtime.capture(b);
       h.handler = (call) async {
@@ -578,8 +853,8 @@ void main() {
     });
 
     test('shutdown rejects capture while the previous owner is releasing the camera', () async {
-      final outgoing = h.controller(1);
-      final incoming = h.controller(2);
+      final outgoing = h.controller();
+      final incoming = h.controller();
       await outgoing.capture();
       h.calls.clear();
       final release = Completer<void>();
@@ -587,7 +862,7 @@ void main() {
         if (!release.isCompleted) release.complete();
       });
       h.handler = (call) async {
-        if (call.method == 'release' && (call.arguments as Map)['captureId'] == h.leases[1]) await release.future;
+        if (call.method == 'release' && (call.arguments as Map)['captureId'] == h.leases[outgoing.id]) await release.future;
         return null;
       };
 
@@ -595,7 +870,7 @@ void main() {
       await incoming.capture();
 
       expect(h.methods, ['release']);
-      expect(incoming.captureState.value, ScannerCaptureState.released);
+      expect(incoming.captureState.value, ScannerCaptureState.initial);
 
       release.complete();
       await disposal;
@@ -609,13 +884,34 @@ void main() {
     setUp(() => h = RuntimeHarness());
     tearDown(() => h.dispose());
 
+    test('a later frame copy cannot finish an earlier handoff out of order', () async {
+      final first = Completer<void>();
+      final second = Completer<void>();
+      final a = BarcodeScannerController(retainPreview: () => first.future);
+      final b = BarcodeScannerController(retainPreview: () => second.future);
+      h.controllers.addAll([a, b]);
+      a.initialize();
+      b.initialize();
+      final c = h.controller();
+      await a.capture();
+      h.calls.clear();
+      final captureB = b.capture();
+      final captureC = c.capture();
+      second.complete();
+      await RuntimeHarness.flush();
+      expect(h.methods, isNot(contains('capture')));
+      first.complete();
+      await Future.wait([captureB, captureC]);
+      expect(h.calls.singleWhere((call) => call.method == 'capture').arguments, containsPair('viewId', c.id));
+    });
+
     test('successive handoffs wait for the original paused frame copy', () async {
       final frame = Completer<void>();
-      final a = BarcodeScannerController(viewId: 1, retainPreview: () => frame.future);
+      final a = BarcodeScannerController(retainPreview: () => frame.future);
       h.controllers.add(a);
-      h.runtime.register(a);
-      final b = h.controller(2);
-      final c = h.controller(3);
+      a.initialize();
+      final b = h.controller();
+      final c = h.controller();
       await h.runtime.capture(a);
       await a.configure(cameraPaused: true);
       h.calls.clear();
@@ -629,16 +925,16 @@ void main() {
       await Future.wait([captureB, captureC]);
       final activations = h.calls.where((call) => call.method == 'capture');
       expect(activations, hasLength(1));
-      expect((activations.single.arguments as Map)['captureId'], h.leases[3]);
+      expect((activations.single.arguments as Map)['captureId'], h.leases[c.id]);
     });
 
     test('manual pause retains capture and resumes with a fresh scan endpoint', () async {
       final results = <Barcode>[];
-      final a = h.controller(1, scanning: true, onScan: results.add);
+      final a = h.controller(scanning: true, onScan: results.add);
       await h.runtime.capture(a);
       await a.configure(zoomRatio: 3);
       await RuntimeHarness.flush();
-      final lease = h.leases[1];
+      final lease = h.leases[a.id];
       final oldSubscription = h.scans[lease];
       h.calls.clear();
       await a.configure(cameraPaused: true);
@@ -648,25 +944,48 @@ void main() {
       expect(h.methods, isNot(contains('pauseCameraMethod')));
       expect(h.methods, isNot(contains('release')));
       expect(h.methods, isNot(contains('disposeScanner')));
-      await h.event(1, 'paused', subscriptionId: oldSubscription);
+      await h.event(a.id, 'paused', subscriptionId: oldSubscription);
       expect(results, isEmpty);
       await h.resumeVisible(a);
       await RuntimeHarness.flush();
       expect(h.runtime.isCurrent(a), isTrue);
-      expect(h.leases[1], lease);
+      expect(h.leases[a.id], lease);
       expect(h.scans[lease], isNot(oldSubscription));
       expect(h.methods, isNot(contains('capture')));
       expect(h.methods, isNot(contains('capture')));
       expect(h.methods, isNot(contains('updateCameraSettings')));
       expect(a.configuration.zoomRatio, 3);
-      await h.event(1, 'stale', subscriptionId: oldSubscription);
-      await h.event(1, 'resumed');
+      await h.event(a.id, 'stale', subscriptionId: oldSubscription);
+      await h.event(a.id, 'resumed');
       expect(results.map((barcode) => barcode.rawValue), ['resumed']);
     });
 
+    test('a new paused scanner leaves the current capture untouched until resume', () async {
+      final current = h.controller();
+      final incoming = h.controller();
+      await current.capture();
+      h.calls.clear();
+
+      await incoming.configure(cameraPaused: true);
+      await incoming.capture();
+      await incoming.configure(zoomRatio: 2);
+      await incoming.capture();
+
+      expect(current.isCurrent, isTrue);
+      expect(incoming.isCurrent, isFalse);
+      expect(h.calls, isEmpty);
+
+      await h.resumeVisible(incoming);
+      await RuntimeHarness.flush();
+
+      expect(incoming.isCurrent, isTrue);
+      final capture = h.calls.singleWhere((call) => call.method == 'capture');
+      expect((capture.arguments as Map)['configuration'], containsPair('zoomRatio', 2.0));
+    });
+
     test('inactive pause never stops the selected consumer', () async {
-      final a = h.controller(1);
-      final b = h.controller(2);
+      final a = h.controller();
+      final b = h.controller();
       await h.runtime.capture(b);
       h.calls.clear();
       await a.configure(cameraPaused: true);
@@ -677,8 +996,8 @@ void main() {
     });
 
     test('new capture waits for the actual unfinished physical pause', () async {
-      final a = h.controller(1);
-      final b = h.controller(2);
+      final a = h.controller();
+      final b = h.controller();
       await h.runtime.capture(a);
       final pause = Completer<void>();
       h.handler = (call) async {
@@ -702,7 +1021,7 @@ void main() {
           if (call.method == 'capture') await start.future;
           return null;
         };
-        final a = h.controller(1);
+        final a = h.controller();
         final capture = h.runtime.capture(a);
         await RuntimeHarness.flush();
         await h.runtime.release(a);
@@ -720,7 +1039,7 @@ void main() {
     }
 
     test('manual pause applies controls to the retained capture before resume', () async {
-      final a = h.controller(1, scanning: true);
+      final a = h.controller(scanning: true);
       await h.runtime.capture(a);
       await a.configure(cameraPaused: true);
       await RuntimeHarness.flush();
@@ -733,7 +1052,7 @@ void main() {
       expect(h.methods, isNot(contains('startScan')));
       expect(h.methods, isNot(contains('capture')));
       for (final call in h.calls) {
-        expect(call.arguments, containsPair('captureId', h.leases[1]));
+        expect(call.arguments, containsPair('captureId', h.leases[a.id]));
       }
       expect(h.calls.singleWhere((call) => call.method == 'updateCameraSettings').arguments, containsPair('zoomRatio', 3.0));
       h.calls.clear();
@@ -746,9 +1065,9 @@ void main() {
     for (final scanning in [false, true]) {
       test('paused pending control retains the latest scanning intent ($scanning)', () async {
         final results = <Barcode>[];
-        final a = h.controller(1, scanning: true, onScan: results.add);
+        final a = h.controller(scanning: true, onScan: results.add);
         await h.runtime.capture(a);
-        final subscription = h.scans[h.leases[1]];
+        final subscription = h.scans[h.leases[a.id]];
         final zoom = Completer<void>();
         addTearDown(() {
           if (!zoom.isCompleted) zoom.complete();
@@ -765,7 +1084,7 @@ void main() {
         expect(h.methods, ['updateCameraSettings']);
         await a.configure(scanEnabled: !scanning);
         await a.configure(scanEnabled: scanning, scanDelay: 250, torchEnabled: true);
-        await h.event(1, 'paused', subscriptionId: subscription);
+        await h.event(a.id, 'paused', subscriptionId: subscription);
         expect(results, isEmpty);
         zoom.complete();
         await RuntimeHarness.flush();
@@ -776,9 +1095,9 @@ void main() {
         expect(h.methods, scanning ? ['startScan'] : isEmpty);
         if (scanning) {
           expect(h.calls.last.arguments, containsPair('delay', 250));
-          await h.event(1, 'old', subscriptionId: subscription);
+          await h.event(a.id, 'old', subscriptionId: subscription);
           expect(results, isEmpty);
-          await h.event(1, 'new');
+          await h.event(a.id, 'new');
           expect(results.single.rawValue, 'new');
         }
       });
@@ -790,9 +1109,9 @@ void main() {
         addTearDown(() {
           if (!frame.isCompleted) frame.complete();
         });
-        final a = BarcodeScannerController(viewId: 1, retainPreview: () => frame.future);
+        final a = BarcodeScannerController(retainPreview: () => frame.future);
         h.controllers.add(a);
-        h.runtime.register(a);
+        a.initialize();
         await h.runtime.capture(a);
         h.calls.clear();
 
@@ -808,9 +1127,9 @@ void main() {
     }
 
     test('resume during pending pause cancellation restarts recognition', () async {
-      final a = h.controller(1, scanning: true);
+      final a = h.controller(scanning: true);
       await h.runtime.capture(a);
-      final lease = h.leases[1];
+      final lease = h.leases[a.id];
       final oldSubscription = h.scans[lease];
       final cancellation = Completer<void>();
       h.handler = (call) async {
@@ -825,7 +1144,7 @@ void main() {
       cancellation.complete();
       await RuntimeHarness.flush();
       expect(h.runtime.isCurrent(a), isTrue);
-      expect(h.leases[1], lease);
+      expect(h.leases[a.id], lease);
       expect(h.methods, contains('startScan'));
       expect(h.scans[lease], isNot(oldSubscription));
       expect(h.methods, isNot(contains('capture')));
@@ -837,10 +1156,10 @@ void main() {
         if (call.method == 'capture') await start.future;
         return null;
       };
-      final a = h.controller(1, scanning: true);
+      final a = h.controller(scanning: true);
       final capture = h.runtime.capture(a);
       await RuntimeHarness.flush();
-      final lease = h.leases[1];
+      final lease = h.leases[a.id];
       await a.configure(cameraPaused: true);
       start.complete();
       await capture;
@@ -853,7 +1172,7 @@ void main() {
       h.calls.clear();
       await h.resumeVisible(a);
       await RuntimeHarness.flush();
-      expect(h.leases[1], lease);
+      expect(h.leases[a.id], lease);
       expect(h.methods, contains('startScan'));
       expect(h.methods, isNot(contains('capture')));
     });
@@ -861,10 +1180,10 @@ void main() {
     test('paused owner hands off capture without physically pausing the camera', () async {
       final valuesA = <Barcode>[];
       final valuesB = <Barcode>[];
-      final a = h.controller(1, scanning: true, onScan: valuesA.add);
-      final b = h.controller(2, scanning: true, onScan: valuesB.add);
+      final a = h.controller(scanning: true, onScan: valuesA.add);
+      final b = h.controller(scanning: true, onScan: valuesB.add);
       await h.runtime.capture(a);
-      final leaseA = h.leases[1];
+      final leaseA = h.leases[a.id];
       final scanA = h.scans[leaseA];
       h.calls.clear();
       await a.configure(cameraPaused: true);
@@ -874,14 +1193,14 @@ void main() {
       expect(h.runtime.isCurrent(b), isTrue);
       expect(h.methods, isNot(contains('pauseCameraMethod')));
       expect(h.calls.singleWhere((call) => call.method == 'release').arguments, containsPair('captureId', leaseA));
-      await h.event(1, 'stale A', captureId: leaseA, subscriptionId: scanA);
-      await h.event(2, 'active B');
+      await h.event(a.id, 'stale A', captureId: leaseA, subscriptionId: scanA);
+      await h.event(b.id, 'active B');
       expect(valuesA, isEmpty);
       expect(valuesB.single.rawValue, 'active B');
     });
 
     test('failure to stop is reported and does not prevent a later explicit retry', () async {
-      final a = h.controller(1);
+      final a = h.controller();
       await h.runtime.capture(a);
       h.handler = (call) async {
         if (call.method == 'pauseCameraMethod') {
@@ -915,7 +1234,7 @@ void main() {
         if (handler != null) return handler!(call);
         switch (call.method) {
           case 'subscribePreview':
-            return {'subscriptionId': 'preview', 'description': null};
+            return {'description': null};
           default:
             return null;
         }
@@ -926,8 +1245,8 @@ void main() {
     });
 
     testWidgets('released capture expires even with registered hidden widgets', (tester) async {
-      final controller = BarcodeScannerController(viewId: 1);
-      runtime.register(controller);
+      final controller = BarcodeScannerController();
+      controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
       await capture;
@@ -951,8 +1270,8 @@ void main() {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = const Duration(milliseconds: 500);
-      final controller = BarcodeScannerController(viewId: 1);
-      runtime.register(controller);
+      final controller = BarcodeScannerController();
+      controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
       await capture;
@@ -973,8 +1292,8 @@ void main() {
     });
 
     testWidgets('resuming before pause expiry keeps the same capture', (tester) async {
-      final controller = BarcodeScannerController(viewId: 1);
-      runtime.register(controller);
+      final controller = BarcodeScannerController();
+      controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
       await capture;
@@ -993,10 +1312,10 @@ void main() {
     });
 
     testWidgets('a new unpaused owner cancels the previous owners pause timeout', (tester) async {
-      final a = BarcodeScannerController(viewId: 1);
-      final b = BarcodeScannerController(viewId: 2);
-      runtime.register(a);
-      runtime.register(b);
+      final a = BarcodeScannerController();
+      final b = BarcodeScannerController();
+      a.initialize();
+      b.initialize();
       final first = runtime.capture(a);
       await tester.pump();
       await first;
@@ -1018,14 +1337,14 @@ void main() {
       handler = (call) async {
         switch (call.method) {
           case 'subscribePreview':
-            return {'subscriptionId': 'preview', 'description': null};
+            return {'description': null};
           case 'capture':
             await activation.future;
         }
         return null;
       };
-      final controller = BarcodeScannerController(viewId: 1);
-      runtime.register(controller);
+      final controller = BarcodeScannerController();
+      controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
       await controller.configure(cameraPaused: true);
@@ -1043,15 +1362,15 @@ void main() {
     });
 
     testWidgets('resuming then pausing during disposal does not restart a cold camera', (tester) async {
-      final controller = BarcodeScannerController(viewId: 1);
-      runtime.register(controller);
+      final controller = BarcodeScannerController();
+      controller.initialize();
       final first = runtime.capture(controller);
       await tester.pump();
       await first;
       final disposal = Completer<void>();
       handler = (call) async {
         if (call.method == 'disposeScanner') await disposal.future;
-        if (call.method == 'subscribePreview') return {'subscriptionId': 'next-preview', 'description': null};
+        if (call.method == 'subscribePreview') return {'description': null};
         return null;
       };
       await controller.configure(cameraPaused: true);
@@ -1078,10 +1397,8 @@ void main() {
     });
 
     testWidgets('removing the active widget starts the disposal timer', (tester) async {
-      final controller = BarcodeScannerController(viewId: 1);
-      final consumer = runtime.register(controller);
-      await tester.pump();
-      await consumer;
+      final controller = BarcodeScannerController();
+      controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
       await capture;
@@ -1099,10 +1416,8 @@ void main() {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = const Duration(seconds: 1);
-      final controller = BarcodeScannerController(viewId: 1);
-      final consumer = runtime.register(controller);
-      await tester.pump();
-      await consumer;
+      final controller = BarcodeScannerController();
+      controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
       await capture;
@@ -1122,10 +1437,8 @@ void main() {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = Duration.zero;
-      final controller = BarcodeScannerController(viewId: 1);
-      final consumer = runtime.register(controller);
-      await tester.pump();
-      await consumer;
+      final controller = BarcodeScannerController();
+      controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
       await capture;
@@ -1138,15 +1451,15 @@ void main() {
     });
 
     testWidgets('registration without capture does not extend the grace period', (tester) async {
-      final a = BarcodeScannerController(viewId: 1);
-      final b = BarcodeScannerController(viewId: 2);
-      runtime.register(a);
+      final a = BarcodeScannerController();
+      final b = BarcodeScannerController();
+      a.initialize();
       final capture = runtime.capture(a);
       await tester.pump();
       await capture;
       await runtime.unregister(a);
       await tester.pump(const Duration(milliseconds: 299));
-      runtime.register(b);
+      b.initialize();
       await tester.pump(const Duration(seconds: 1));
       expect(calls.where((c) => c.method == 'disposeScanner'), hasLength(1));
       a.dispose();
@@ -1155,10 +1468,10 @@ void main() {
     });
 
     testWidgets('new active capture cancels expiry and its release starts a fresh deadline', (tester) async {
-      final a = BarcodeScannerController(viewId: 1);
-      final b = BarcodeScannerController(viewId: 2);
-      runtime.register(a);
-      runtime.register(b);
+      final a = BarcodeScannerController();
+      final b = BarcodeScannerController();
+      a.initialize();
+      b.initialize();
       final first = runtime.capture(a);
       await tester.pump();
       await first;
@@ -1183,10 +1496,10 @@ void main() {
 
     testWidgets('capture during snapshot disposal waits and cannot revive the old preview', (tester) async {
       final retention = Completer<void>();
-      final a = BarcodeScannerController(viewId: 1, retainPreview: () => retention.future);
-      final b = BarcodeScannerController(viewId: 2);
-      runtime.register(a);
-      runtime.register(b);
+      final a = BarcodeScannerController(retainPreview: () => retention.future);
+      final b = BarcodeScannerController();
+      a.initialize();
+      b.initialize();
       final first = runtime.capture(a);
       await tester.pump();
       await first;
@@ -1197,8 +1510,8 @@ void main() {
       await messenger.handlePlatformMessage(
         'mlkit_channel',
         const StandardMethodCodec().encodeMethodCall(
-          const MethodCall('onPreviewState', {
-            'subscriptionId': 'preview',
+          MethodCall('onPreviewState', {
+            'subscriptionId': calls.lastWhere((call) => call.method == 'subscribePreview').arguments['subscriptionId'],
             'description': {'textureId': 42, 'width': 100, 'height': 100, 'rotationDegrees': 0, 'mirrored': false, 'state': 'streaming'},
           }),
         ),
@@ -1220,12 +1533,12 @@ void main() {
     });
 
     testWidgets('capture handoff does not pause hardware', (tester) async {
-      final a = BarcodeScannerController(viewId: 1);
-      final b = BarcodeScannerController(viewId: 2);
-      runtime.register(a);
-      runtime.register(b);
-      runtime.updateGeometry(a, const Size(400, 400));
-      runtime.updateGeometry(b, const Size(400, 800));
+      final a = BarcodeScannerController();
+      final b = BarcodeScannerController();
+      a.initialize();
+      b.initialize();
+      a.updateGeometry(const Size(400, 400));
+      b.updateGeometry(const Size(400, 800));
       final first = runtime.capture(a);
       await tester.pump();
       await first;
@@ -1240,8 +1553,8 @@ void main() {
     });
 
     testWidgets('local registration can proceed during release while capture waits', (tester) async {
-      final a = BarcodeScannerController(viewId: 1);
-      runtime.register(a);
+      final a = BarcodeScannerController();
+      a.initialize();
       final capture = runtime.capture(a);
       await tester.pump();
       await capture;
@@ -1250,14 +1563,14 @@ void main() {
       handler = (call) async {
         if (call.method == 'disposeScanner') await disposal.future;
         if (call.method == 'subscribePreview') {
-          return {'subscriptionId': 'next-preview', 'description': null};
+          return {'description': null};
         }
         return null;
       };
       await tester.pump(const Duration(milliseconds: 300));
       calls.clear();
-      final b = BarcodeScannerController(viewId: 2);
-      await runtime.register(b);
+      final b = BarcodeScannerController();
+      b.initialize();
       final replacement = runtime.capture(b);
       await tester.pump();
       expect(calls, isEmpty);
@@ -1271,17 +1584,17 @@ void main() {
     });
 
     testWidgets('registration from preview withdrawal waits for the published disposal barrier', (tester) async {
-      final a = BarcodeScannerController(viewId: 1);
-      final b = BarcodeScannerController(viewId: 2);
-      runtime.register(a);
+      final a = BarcodeScannerController();
+      final b = BarcodeScannerController();
+      a.initialize();
       final capture = runtime.capture(a);
       await tester.pump();
       await capture;
       await messenger.handlePlatformMessage(
         'mlkit_channel',
         const StandardMethodCodec().encodeMethodCall(
-          const MethodCall('onPreviewState', {
-            'subscriptionId': 'preview',
+          MethodCall('onPreviewState', {
+            'subscriptionId': calls.lastWhere((call) => call.method == 'subscribePreview').arguments['subscriptionId'],
             'description': {'textureId': 42, 'width': 100, 'height': 100, 'rotationDegrees': 0, 'mirrored': false, 'state': 'streaming'},
           }),
         ),
@@ -1292,12 +1605,12 @@ void main() {
       final disposal = Completer<void>();
       handler = (call) async {
         if (call.method == 'disposeScanner') await disposal.future;
-        if (call.method == 'subscribePreview') return {'subscriptionId': 'next-preview', 'description': null};
+        if (call.method == 'subscribePreview') return {'description': null};
         return null;
       };
       void registerReplacement() {
         if (runtime.preview.value == null) {
-          runtime.register(b);
+          b.initialize();
           unawaited(runtime.capture(b));
         }
       }
@@ -1332,10 +1645,10 @@ void main() {
     };
 
     test('shared preview remains available while the next owner is starting', () async {
-      final a = h.controller(1);
-      final b = h.controller(2);
+      final a = h.controller();
+      final b = h.controller();
       await h.runtime.capture(a);
-      await h.send(MethodCall('onPreviewState', {'subscriptionId': 'preview', 'description': description(42)}));
+      await h.send(MethodCall('onPreviewState', {'subscriptionId': h.previewId, 'description': description(42)}));
       final pending = Completer<void>();
       h.handler = (call) async {
         if (call.method == 'capture') await pending.future;
@@ -1350,12 +1663,39 @@ void main() {
     });
 
     test('events from an obsolete preview subscription cannot replace current output', () async {
-      final controller = h.controller(1);
+      final controller = h.controller();
       unawaited(h.runtime.capture(controller));
       await RuntimeHarness.flush();
-      await h.send(MethodCall('onPreviewState', {'subscriptionId': 'preview', 'description': description(42)}));
+      await h.send(MethodCall('onPreviewState', {'subscriptionId': h.previewId, 'description': description(42)}));
       await h.send(const MethodCall('onPreviewState', {'subscriptionId': 'obsolete', 'description': null}));
       expect(h.runtime.preview.value?.textureId, 42);
+    });
+
+    test('closing during preview registration cannot replace the next stream with an old snapshot', () async {
+      final first = Completer<Object?>();
+      h.handler = (call) async => call.method == 'subscribePreview' ? first.future : null;
+      final a = h.controller();
+      final starting = a.capture();
+      await RuntimeHarness.flush();
+      final old = h.previewId;
+      await h.runtime.dispose();
+      await starting;
+
+      h.handler = null;
+      final runtime = ScannerRuntime(MlKitChannel());
+      addTearDown(runtime.dispose);
+      final b = BarcodeScannerController();
+      addTearDown(b.dispose);
+      b.initialize(runtime: runtime);
+      await b.capture();
+      await h.send(MethodCall('onPreviewState', {'subscriptionId': h.previewId, 'description': description(8)}));
+      first.complete({'description': description(3)});
+      await h.send(MethodCall('onPreviewState', {'subscriptionId': old, 'description': null}));
+      await RuntimeHarness.flush();
+
+      expect(h.previewId, isNot(old));
+      expect(runtime.preview.value?.textureId, 8);
+      expect(h.methods.where((method) => method == 'unsubscribePreview'), hasLength(1));
     });
 
     test('preview event arriving before subscribe reply wins over initial snapshot', () async {
@@ -1364,11 +1704,11 @@ void main() {
         if (call.method == 'subscribePreview') return reply.future;
         return null;
       };
-      final controller = h.controller(1);
+      final controller = h.controller();
       unawaited(h.runtime.capture(controller));
       await RuntimeHarness.flush();
-      await h.send(MethodCall('onPreviewState', {'subscriptionId': 'early', 'description': description(7)}));
-      reply.complete({'subscriptionId': 'early', 'description': null});
+      await h.send(MethodCall('onPreviewState', {'subscriptionId': h.previewId, 'description': description(7)}));
+      reply.complete({'description': null});
       await RuntimeHarness.flush();
       expect(h.runtime.preview.value?.textureId, 7);
     });
@@ -1381,12 +1721,12 @@ void main() {
 
     for (final replace in [false, true]) {
       test('late startup settings cannot restore a revoked capture (replace=$replace)', () async {
-        final first = h.controller(1);
-        final second = h.controller(2);
+        final first = h.controller();
+        final second = h.controller();
         final started = Completer<void>();
         final settings = Completer<void>();
         h.handler = (call) async {
-          if (call.method == 'capture' && (call.arguments as Map)['captureId'] == h.leases[1]) {
+          if (call.method == 'capture' && (call.arguments as Map)['captureId'] == h.leases[first.id]) {
             await started.future;
           }
           if (call.method == 'updateCameraSettings') await settings.future;
@@ -1419,9 +1759,9 @@ void main() {
     for (final cancelWaiting in [false, true]) {
       for (final stopFails in [false, true]) {
         test('latest capture waits for physical release (cancel waiting=$cancelWaiting, stop fails=$stopFails)', () async {
-          final first = h.controller(1);
-          final waiting = h.controller(2);
-          final latest = h.controller(3);
+          final first = h.controller();
+          final waiting = h.controller();
+          final latest = h.controller();
           await h.runtime.capture(first);
           final stopped = Completer<void>();
           h.handler = (call) async {
@@ -1448,10 +1788,10 @@ void main() {
 
           expect(beforeStop, hasLength(1), reason: 'The replacement must not activate before the old hardware pause completes.');
           expect(selectedWhileStopping, isTrue);
-          expect(h.leases, isNot(contains(2)));
+          expect(h.leases, isNot(contains(waiting.id)));
           final activations = h.calls.where((call) => call.method == 'capture').toList();
           expect(activations, hasLength(2));
-          expect(activations.last.arguments, containsPair('captureId', h.leases[3]));
+          expect(activations.last.arguments, containsPair('captureId', h.leases[latest.id]));
           expect((activations.last.arguments as Map)['configuration'], containsPair('zoomRatio', 4.0));
           expect(waiting.captureState.value == ScannerCaptureState.ready, isFalse);
           expect(latest.captureState.value == ScannerCaptureState.ready, isTrue);

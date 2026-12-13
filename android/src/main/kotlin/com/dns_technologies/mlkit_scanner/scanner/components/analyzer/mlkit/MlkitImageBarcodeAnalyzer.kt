@@ -53,7 +53,7 @@ internal constructor(
         barcodeScanner.close()
     }
 
-    /** Keeps borrowed image data alive until recognition finishes, even after interruption. */
+    /** Recognizes barcodes synchronously and keeps borrowed image data valid until ML Kit finishes, even after interruption. */
     private fun analyzeImage(image: InputImage): Barcode? {
         var interrupted = false
         try {
@@ -82,6 +82,7 @@ internal constructor(
         }
     }
 
+    /** Returns true only when a valid bounding box lies entirely outside the upright image. */
     private fun MlkitBarcode.isWhollyOutside(image: InputImage): Boolean {
         val box = boundingBox ?: return false
         if (box.isEmpty || image.width <= 0 || image.height <= 0) return false

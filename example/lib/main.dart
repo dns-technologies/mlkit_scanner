@@ -24,14 +24,6 @@ class _ScannerPage extends StatefulWidget {
 
 /// Keeps desired scanner settings in Flutter state.
 class _ScannerPageState extends State<_ScannerPage> {
-  /// Formats native scanner failures using their diagnostic message.
-  String _describeError(Object error) {
-    if (error is ScannerException) {
-      return error.message ?? 'Scanner failed';
-    }
-    return error.toString();
-  }
-
   /// Magnifications cycled by the zoom button.
   static const _zoomRatios = [1.0, 2.0, 3.0];
 
@@ -50,7 +42,7 @@ class _ScannerPageState extends State<_ScannerPage> {
   /// Whether preview and recognition are paused while the camera stays warm.
   bool _cameraPaused = false;
 
-  /// Desired torch state applied through the widget configuration.
+  /// Torch state requested by the user.
   bool _flashEnabled = false;
 
   /// Actual torch state reported by iOS, independently of desired settings.
@@ -74,8 +66,8 @@ class _ScannerPageState extends State<_ScannerPage> {
   /// Optional device-discovery failure, separate from scanner capture errors.
   Object? _discoveryError;
 
-  /// Session replaced when retrying after a scanner failure.
-  int _sessionId = 0;
+  /// Number of explicit retries, used to replace only the scanner after an error.
+  int _retryCount = 0;
 
   @override
   void initState() {
@@ -106,7 +98,15 @@ class _ScannerPageState extends State<_ScannerPage> {
     });
   }
 
-  /// Keeps the original error object delivered outside the widget build phase.
+  /// Formats native scanner failures using their diagnostic message.
+  String _describeError(Object error) {
+    if (error is ScannerException) {
+      return error.message ?? 'Scanner failed';
+    }
+    return error.toString();
+  }
+
+  /// Records the scanner failure to display until the user retries.
   void _handleError(Object error) {
     if (!mounted) return;
     setState(() => _error = error);
@@ -119,7 +119,7 @@ class _ScannerPageState extends State<_ScannerPage> {
       _zoomIndex = 0;
       _flashEnabled = false;
       _cameraIndex = -1;
-      _sessionId++;
+      _retryCount++;
     });
   }
 
@@ -146,7 +146,7 @@ class _ScannerPageState extends State<_ScannerPage> {
       fit: StackFit.expand,
       children: [
         BarcodeScanner(
-          sessionId: _sessionId,
+          key: ValueKey(_retryCount),
           zoomRatio: _zoomRatios[_zoomIndex],
           flashEnabled: _flashEnabled,
           cropRect: _cropRect,

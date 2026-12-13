@@ -2,6 +2,7 @@ import Foundation
 
 /// Serializes analysis and applies cooldowns within the current recognition subscription.
 final class FrameAnalysisGate {
+    /// Eligibility of an outstanding analysis to set the next recognition deadline.
     private enum AnalysisState {
         /// No analysis is running.
         case idle
@@ -11,22 +12,22 @@ final class FrameAnalysisGate {
         case obsolete
     }
 
-    /// Fixed cooldown after an analysis with no barcode result.
+    /// Cooldown in milliseconds after an analysis finds no barcode.
     private static let failedAnalysisIntervalMilliseconds = 1_000
 
-    /// Protects mutable state shared across callback queues.
+    /// Protects analysis status, the recognition deadline and the configured cooldown across threads.
     private let lock = NSLock()
 
-    /// Monotonic clock used to evaluate recognition cooldowns.
+    /// Monotonic time source in milliseconds for recognition deadlines.
     private let currentTimeMilliseconds: () -> TimeInterval
 
-    /// Cooldown after a successful scan; protected by lock.
+    /// Cooldown in milliseconds following a successful recognition.
     private var successfulScanPeriodMilliseconds: Int
 
-    /// Earliest allowed start time; protected by lock.
+    /// Earliest time in monotonic milliseconds at which another analysis may start.
     private var nextAnalysisTimeMilliseconds: TimeInterval = 0
 
-    /// Current analysis and its eligibility to set the deadline; protected by lock.
+    /// Status of the current attempt and whether its result may affect the next cooldown.
     private var analysisState: AnalysisState = .idle
 
     init(
@@ -39,7 +40,7 @@ final class FrameAnalysisGate {
         self.currentTimeMilliseconds = currentTimeMilliseconds
     }
 
-    /// Atomically starts analysis when no other attempt or cooldown blocks it.
+    /// Reserves the next analysis slot and returns true if no attempt or cooldown blocks it.
     func beginAnalysis() -> Bool {
         lock.lock()
         defer { lock.unlock() }

@@ -1,6 +1,5 @@
 package com.dns_technologies.mlkit_scanner.scanner.components.camera.x
 
-import android.view.Surface
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceRequest
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
@@ -18,25 +17,21 @@ internal class CameraTextureOutput(
     private val producer: TextureRegistry.SurfaceProducer,
     /** Serial callback executor used for CameraX surface and transformation updates. */
     private val executor: Executor,
-    /** Publishes texture metadata or null when the preview becomes unavailable. */
+    /** Called with new texture metadata, or null when the preview becomes unavailable. */
     private val publish: (CameraPreviewDescription?) -> Unit,
 ) : Preview.SurfaceProvider {
     /** Current CameraX surface request, also used to reject stale frame completions. */
     private var request: SurfaceRequest? = null
-    /** Surface borrowed from the producer for the current request. */
-    private var surface: Surface? = null
     /** Latest crop and rotation metadata belonging to the current request. */
     private var transformation: SurfaceRequest.TransformationInfo? = null
-    /** Whether a completed capture has confirmed the current request is streaming. */
-    private var streaming = false
+    /** Availability of frames on the current surface, including a retained paused frame. */
+    private var state = CameraPreviewState.Starting
     /** Whether the camera is open and can deliver new preview frames. */
     private var cameraOpen = false
     /** First-frame request visible to camera callbacks until the current stream is confirmed. */
     @Volatile var awaitedFrame: FirstFrame? = null
         private set
-    /** Whether this preview can retain a captured frame while paused. */
-    private var hasFrame = false
-    /** Terminal flag rejecting new surfaces and late readiness callbacks. */
+    /** Whether the texture has stopped accepting surfaces and frame confirmations. */
     private var closed = false
     /** Requests whose surface-return callbacks must complete before texture release. */
     private val provided = mutableSetOf<SurfaceRequest>()
@@ -46,10 +41,10 @@ internal class CameraTextureOutput(
     val disposal: Deferred<Unit>
         get() = released
 
-    /** Notifies that the texture surface is unavailable. */
-    var onSurfaceLost: () -> Unit = {}
-    /** Notifies that the texture surface is available again. */
-    var onSurfaceRestored: () -> Unit = {}
+    /** Called when the current texture surface becomes unavailable. */
+    private var onSurfaceLost: () -> Unit = {}
+    /** Called when the texture can provide a surface again. */
+    private var onSurfaceRestored: () -> Unit = {}
 
     init {
         producer.setCallback(
@@ -57,7 +52,6 @@ internal class CameraTextureOutput(
                 override fun onSurfaceCleanup() {
                     if (closed) return
                     clearRequest()
-                    hasFrame = false
                     publish(null)
                     onSurfaceLost()
                 }
@@ -69,6 +63,12 @@ internal class CameraTextureOutput(
         )
     }
 
+    /** Installs the matching loss and restoration handlers for this texture. */
+    fun setSurfaceCallbacks(onLost: () -> Unit, onRestored: () -> Unit) {
+        onSurfaceLost = onLost
+        onSurfaceRestored = onRestored
+    }
+
     override fun onSurfaceRequested(next: SurfaceRequest) {
         if (closed) {
             next.willNotProvideSurface()
@@ -76,11 +76,9 @@ internal class CameraTextureOutput(
         }
         if (request === next || next in provided) return
         clearRequest()
-        hasFrame = false
         request = next
         producer.setSize(next.resolution.width, next.resolution.height)
         val target = producer.surface
-        surface = target
         if (cameraOpen) awaitedFrame = FirstFrame()
         next.setTransformationInfoListener(executor) { info ->
             if (request !== next || closed) return@setTransformationInfoListener
@@ -91,13 +89,7 @@ internal class CameraTextureOutput(
         try {
             next.provideSurface(target, executor) {
                 provided.remove(next)
-                if (request === next) {
-                    request = null
-                    surface = null
-                    transformation = null
-                    awaitedFrame = null
-                    streaming = false
-                }
+                if (request === next) resetRequest()
                 finishDisposal()
             }
         } catch (error: Exception) {
@@ -107,12 +99,11 @@ internal class CameraTextureOutput(
         }
     }
 
-    /** Capture completion is a readiness signal, not a Flutter raster presentation timestamp. */
+    /** Confirms that the current stream has produced a frame. Display of that frame may happen later. */
     fun frameCaptured(frame: FirstFrame) {
         if (awaitedFrame !== frame) return
         awaitedFrame = null
-        streaming = true
-        hasFrame = true
+        state = CameraPreviewState.Streaming
         emit()
     }
 
@@ -122,29 +113,25 @@ internal class CameraTextureOutput(
     /** Pauses preview delivery while retaining the last available frame. */
     fun pause() {
         if (closed) return
-        cameraOpen = false
-        emit(if (hasFrame) CameraPreviewState.Paused else CameraPreviewState.Starting)
+        cameraAvailable(false)
         clearRequest()
     }
 
-    /** Pauses frame confirmation when the camera closes and re-arms it on reopen. */
+    /** Updates preview readiness when the camera closes or reopens. Reopening requires a fresh frame. */
     fun cameraAvailable(available: Boolean) {
         if (closed) return
         cameraOpen = available
         if (available) {
-            if (!streaming && surface != null && awaitedFrame == null) awaitedFrame = FirstFrame()
+            if (state != CameraPreviewState.Streaming && request != null && awaitedFrame == null) awaitedFrame = FirstFrame()
         } else {
             awaitedFrame = null
-            streaming = false
-            emit(if (hasFrame) CameraPreviewState.Paused else CameraPreviewState.Starting)
+            if (state == CameraPreviewState.Streaming) state = CameraPreviewState.Paused
+            emit()
         }
     }
 
     /** Publishes the source crop and rotation not already applied by the producer. */
-    private fun emit(
-        state: CameraPreviewState =
-            if (streaming) CameraPreviewState.Streaming else CameraPreviewState.Starting,
-    ) {
+    private fun emit() {
         val info = transformation ?: return
         val size = request?.resolution ?: return
         val automatic = producer.handlesCropAndRotation()
@@ -172,14 +159,18 @@ internal class CameraTextureOutput(
         )
     }
 
+    /** Invalidates surface metadata and frame confirmations for the outgoing request. */
+    private fun resetRequest() {
+        request = null
+        transformation = null
+        awaitedFrame = null
+        state = CameraPreviewState.Starting
+    }
+
     /** Withdraws the current camera surface. */
     private fun clearRequest() {
         val previous = request
-        request = null
-        surface = null
-        transformation = null
-        awaitedFrame = null
-        streaming = false
+        resetRequest()
         previous?.clearTransformationInfoListener()
         previous?.invalidate()
     }

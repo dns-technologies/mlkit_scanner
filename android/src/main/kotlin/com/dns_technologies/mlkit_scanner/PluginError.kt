@@ -1,5 +1,7 @@
 package com.dns_technologies.mlkit_scanner
 
+import io.flutter.plugin.common.MethodChannel.Result
+
 /**
  * Scanner failures with stable error codes and diagnostic details.
  *
@@ -18,7 +20,7 @@ internal sealed class PluginError(
             return if (original.isNullOrBlank() || original == message) message else "$message: $original"
         }
 
-    /** Only the native stack crosses the channel alongside the code and message. */
+    /** Native stack trace included in the channel error details. */
     val details: Map<String, String>
         get() {
             // Singleton categories have no per-failure stack; capture their reporting path.
@@ -26,7 +28,7 @@ internal sealed class PluginError(
             return mapOf("stacktrace" to failure.stackTraceToString())
         }
 
-    /** Camera initialization could not complete (shared with the iOS error contract). */
+    /** Camera initialization failed. */
     object InitCameraError : PluginError("1", "Internal camera initialisation error")
 
     /** The app has no granted camera permission. */
@@ -77,5 +79,18 @@ internal sealed class PluginError(
             /** Stable channel code identifying camera failures. */
             const val ERROR_CODE = "9"
         }
+    }
+}
+
+/** Reports a native failure with a stable channel code and source stack trace. */
+internal fun Result.fail(failure: Throwable) {
+    if (failure is PluginError) {
+        error(failure.errorCode, failure.channelMessage, failure.details)
+    } else {
+        error(
+            PluginError.UnknownError.errorCode,
+            failure.message ?: PluginError.UnknownError.message,
+            mapOf("stacktrace" to failure.stackTraceToString()),
+        )
     }
 }

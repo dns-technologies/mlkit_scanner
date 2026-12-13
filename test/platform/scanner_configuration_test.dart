@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 
-void main() {
+void main() => group('$ScannerConfiguration', () {
   test('capture contains camera settings without Dart recognition intent', () {
     expect(const ScannerConfiguration(cameraPaused: true, scanEnabled: true, scanDelay: 250).toCaptureArguments(), {
       'zoomRatio': 1.0,
@@ -30,4 +30,4 @@ void main() {
     expect(configuration.toCaptureArguments()['iosCamera'], {'position': 1, 'type': 0});
     expect(configuration.toCaptureArguments().keys, containsAll(['zoomRatio', 'torchEnabled', 'cropRect']));
   });
-}
+});

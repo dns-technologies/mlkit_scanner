@@ -28,7 +28,7 @@ extension AVCaptureDevice.Position {
         return map
     }()
 
-    /// Code of position for transmission over the platform channel.
+    /// Platform code of this camera position.
     var code: Int {
         AVCaptureDevice.Position.positionToCode[self] ?? AVCaptureDevice.Position.unsupportedCode
     }

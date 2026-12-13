@@ -8,9 +8,9 @@ final class CameraPreview: NSObject, CameraPreviewing {
     private let output: CameraPreviewOutput
     /// Serial owner of AVFoundation session configuration and camera controls.
     private let queue = DispatchQueue(label: "mlkit_scanner.camera_session", qos: .userInitiated)
-    /// Serial sample-buffer delivery queue; recognition uses its own receiver queue.
+    /// Serial queue for incoming camera sample buffers.
     private let analysisQueue = DispatchQueue(label: "mlkit_scanner.analysis", qos: .userInitiated)
-    /// Detects reentry to the session queue before synchronous dispatch.
+    /// Dispatch key identifying work already running on the camera session queue.
     private let queueKey = DispatchSpecificKey<Void>()
     /// Capture session accessed on the session queue.
     private var session: AVCaptureSession?
@@ -18,9 +18,9 @@ final class CameraPreview: NSObject, CameraPreviewing {
     private var camera: AVCaptureDevice?
     /// Video output configured on the session queue.
     private var videoOutput: AVCaptureVideoDataOutput?
-    /// Receiver storage protected by lifetimeLock.
+    /// Active frame receiver shared by the session and main queues, protected by lifetimeLock.
     private var frameReceiver: CameraFrameReceiver?
-    /// Lock-protected access to the current stream receiver.
+    /// Thread-safe access to the receiver for the current video stream.
     private var receiver: CameraFrameReceiver? {
         get {
             lifetimeLock.lock()
@@ -35,15 +35,13 @@ final class CameraPreview: NSObject, CameraPreviewing {
             lifetimeLock.unlock()
         }
     }
-    /// First-frame response owned by the main thread.
-    private var pendingStart: CameraStart?
-    /// Current configuration response owned by the main thread.
-    private var preparation: CameraPreparation?
-    /// Protects lifetime and endpoint state crossing main and session queues.
+    /// Camera request awaiting configuration or the first preview frame, owned by the main thread.
+    private var pendingRequest: CameraRequest?
+    /// Protects disposal state, the frame receiver and the recognition handler across queues.
     private let lifetimeLock = NSLock()
-    /// Disposal flag accessed only through the locked closed property.
+    /// Permanent disposal state shared across camera queues, protected by lifetimeLock.
     private var isClosed = false
-    /// Lock-protected disposal state visible to queued callbacks.
+    /// Whether the camera has been permanently closed to further work.
     private var closed: Bool {
         get {
             lifetimeLock.lock()
@@ -66,15 +64,15 @@ final class CameraPreview: NSObject, CameraPreviewing {
     private var orientation: AVCaptureVideoOrientation = .portrait
     /// Torch observation installed and invalidated on main.
     private var torchObserver: NSKeyValueObservation?
-    /// Device identity used to discard stale torch notifications on main.
+    /// Camera whose torch changes are currently eligible for delivery on the main thread.
     private weak var observedDevice: AVCaptureDevice?
     /// Session notification tokens removed during disposal on main.
     private var observers: [NSObjectProtocol] = []
     /// Main-thread interface-orientation notification token.
     private var orientationObserver: NSObjectProtocol?
-    /// Recognition endpoint storage protected by lifetimeLock.
+    /// Recognition handler shared across queues, protected by lifetimeLock.
     private var frameHandler: RecognitionHandler?
-    /// Lock-protected access to the current recognition endpoint.
+    /// Thread-safe access to the recognition handler for incoming frames.
     private var handler: RecognitionHandler? {
         get {
             lifetimeLock.lock()
@@ -89,7 +87,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
             lifetimeLock.unlock()
         }
     }
-    /// Receives changes from the active native camera.
+    /// Delegate for preview metadata, torch changes and focus permission.
     weak var cameraPreviewDelegate: CameraPreviewDelegate?
     /// Whether native session initialization has completed.
     private(set) var isInitialized = false
@@ -107,7 +105,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
     init(output: CameraPreviewOutput) {
         self.output = output
         super.init()
-        output.publish = { [weak self] description in
+        output.setPreviewListener { [weak self] description in
             guard let self = self else { return }
             self.cameraPreviewDelegate?.onPreviewChanged(self, description: description)
         }
@@ -189,61 +187,63 @@ final class CameraPreview: NSObject, CameraPreviewing {
         DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.observeTorch(device) } }
     }
 
-    /// Prepares frame delivery for the current recognition settings, discarding pending frames.
-    private func installReceiver() {
+    /// Starts frame delivery for the current stream and discards pending frames from the previous receiver.
+    private func installReceiver(for start: CameraRequest? = nil) {
         receiver?.close()
-        let receiver = CameraFrameReceiver()
+        let receiver = CameraFrameReceiver { [weak self, weak start] receiver, buffer in
+            guard let self = self, !self.closed, self.receiver === receiver else { return }
+            self.output.present(buffer)
+            if let start = start { self.finish(start, error: nil) }
+        }
         self.receiver = receiver
         receiver.setRecognition(handler, viewport: viewport)
-        receiver.onPreview = { [weak self, weak receiver] buffer in
-            guard let self = self, let receiver = receiver, !self.closed,
-                  self.receiver === receiver else { return }
-            self.output.present(buffer)
-            if let pending = self.pendingStart, pending.receiver === receiver {
-                self.pendingStart = nil
-                pending.finish(nil)
-            }
-        }
         videoOutput?.setSampleBufferDelegate(receiver, queue: analysisQueue)
         configureOrientation()
     }
 
     /// Starts the stream and completes when its first preview frame arrives.
     func resumeCamera(completion: @escaping (Error?) -> Void) {
-        let request = CameraStart(completion)
-        pendingStart?.finish(MlKitPluginError.cameraSessionDisposed)
-        pendingStart = request
+        let request = beginRequest(completion)
         queue.async { [weak self, weak request] in
             guard let self = self, let request = request else { return }
             guard request.active, !self.closed, let session = self.session else {
                 DispatchQueue.main.async {
-                    request.finish(MlKitPluginError.cameraIsNotInitialized)
+                    self.finish(request, error: MlKitPluginError.cameraIsNotInitialized)
                 }
                 return
             }
-            self.installReceiver()
-            request.receiver = self.receiver
+            self.installReceiver(for: request)
             if !session.isRunning { session.startRunning() }
-            if !session.isRunning { DispatchQueue.main.async { request.finish(MlKitPluginError.initCameraError) } }
+            if !session.isRunning {
+                DispatchQueue.main.async { self.finish(request, error: MlKitPluginError.initCameraError) }
+            }
         }
     }
 
-    /// Cancels outstanding preparation and first-frame responses.
-    func cancelPendingStart(completion: @escaping () -> Void) {
-        let previous = preparation
-        preparation = nil
+    /// Starts a preparation or first-frame request and cancels any unfinished request.
+    private func beginRequest(_ completion: @escaping (Error?) -> Void) -> CameraRequest {
+        let request = CameraRequest(completion)
+        let previous = pendingRequest
+        pendingRequest = request
         previous?.finish(MlKitPluginError.cameraSessionDisposed)
-        let pending = pendingStart
-        pendingStart = nil
-        pending?.finish(MlKitPluginError.cameraSessionDisposed)
-        completion()
+        return request
+    }
+
+    /// Delivers the current request's result once on the main thread. Late results from earlier requests are ignored.
+    private func finish(_ request: CameraRequest, error: Error?) {
+        guard pendingRequest === request else { return }
+        pendingRequest = nil
+        request.finish(error)
+    }
+
+    /// Cancels the current preparation or first-frame response.
+    func cancelPendingStart() {
+        if let request = pendingRequest { finish(request, error: MlKitPluginError.cameraSessionDisposed) }
     }
 
     /// Applies capture settings and viewport geometry before starting the stream.
     func prepare(_ settings: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void) {
-        let request = CameraPreparation(completion)
-        preparation?.finish(MlKitPluginError.cameraSessionDisposed)
-        preparation = request
+        let request = beginRequest(completion)
         queue.async { [weak self] in
             guard let self = self, request.active, !self.closed else { return }
             var failure: Error?
@@ -256,16 +256,14 @@ final class CameraPreview: NSObject, CameraPreviewing {
                 try self.setFlash(settings.torchEnabled)
             } catch { failure = error }
             DispatchQueue.main.async {
-                guard request.active, !self.closed, self.preparation === request else { return }
-                self.preparation = nil
-                request.finish(failure)
+                self.finish(request, error: failure)
             }
         }
     }
 
     /// Stops capture while retaining the most recent texture frame.
     func pauseCamera(completion: @escaping () -> Void) {
-        cancelPendingStart {}
+        cancelPendingStart()
         receiver?.close()
         queue.async { [weak self] in
             self?.receiver?.close()
@@ -344,7 +342,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
         }
     }
 
-    /// Provides exclusive access to the active camera for configuration changes.
+    /// Provides exclusive access to the selected camera for device configuration.
     private func withCamera(message: String, _ action: (AVCaptureDevice) throws -> Void) throws {
         do {
             try sync {
@@ -406,7 +404,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
         for name in [NSNotification.Name.AVCaptureSessionRuntimeError, .AVCaptureSessionWasInterrupted] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: session, queue: .main) { [weak self] _ in
                 guard let self = self, !self.closed else { return }
-                self.cancelPendingStart {}
+                self.cancelPendingStart()
                 self.output.pause()
             })
         }
@@ -420,7 +418,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
         }
         closed = true
         receiver?.close()
-        cancelPendingStart {}
+        cancelPendingStart()
         torchObserver?.invalidate()
         torchObserver = nil
         if let observer = orientationObserver { NotificationCenter.default.removeObserver(observer) }
@@ -441,19 +439,19 @@ final class CameraPreview: NSObject, CameraPreviewing {
         }
     }
 
-    /// Executes on the session queue without deadlocking when already on that queue.
+    /// Runs a camera operation synchronously on the session queue, including calls from that queue.
     private func sync<T>(_ action: () throws -> T) rethrows -> T {
         if DispatchQueue.getSpecific(key: queueKey) != nil { return try action() }
         return try queue.sync(execute: action)
     }
 }
 
-/// A cancellable configuration request admitted to the serial session queue.
-private final class CameraPreparation {
-    /// Protects mutable state shared across callback queues.
+/// A camera preparation or first-frame request that may finish or be cancelled once.
+private final class CameraRequest {
+    /// Protects access to the pending response from the session and main queues.
     private let lock = NSLock()
 
-    /// Response awaiting completion or cancellation.
+    /// Callback that receives the startup error or nil on success, at most once.
     private var completion: ((Error?) -> Void)?
 
     /// Whether the request still has an unfinished response.
@@ -469,53 +467,7 @@ private final class CameraPreparation {
         self.completion = completion
     }
 
-    /// Completes at most once without holding the state lock during callback delivery.
-    func finish(_ error: Error?) {
-        lock.lock()
-        let callback = completion
-        completion = nil
-        lock.unlock()
-        callback?(error)
-    }
-}
-
-/// Owns one unfinished start response; cancellation and first frame can complete it only once.
-private final class CameraStart {
-    /// Protects mutable state shared across callback queues.
-    private let lock = NSLock()
-    /// Response awaiting completion or cancellation.
-    private var completion: ((Error?) -> Void)?
-    /// Receiver identity associated with this start; protected by lock.
-    private var output: CameraFrameReceiver?
-    /// Lock-protected identity of the stream that can complete this start.
-    var receiver: CameraFrameReceiver? {
-        get {
-            lock.lock()
-            defer {
-                lock.unlock()
-            }
-            return output
-        }
-        set {
-            lock.lock()
-            output = newValue
-            lock.unlock()
-        }
-    }
-    /// Whether the request still has an unfinished response.
-    var active: Bool {
-        lock.lock()
-        defer {
-            lock.unlock()
-        }
-        return completion != nil
-    }
-
-    init(_ completion: @escaping (Error?) -> Void) {
-        self.completion = completion
-    }
-
-    /// Completes at most once without holding the state lock during callback delivery.
+    /// Reports success, failure or cancellation once. Further completion attempts have no effect.
     func finish(_ error: Error?) {
         lock.lock()
         let callback = completion

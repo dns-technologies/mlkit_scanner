@@ -75,10 +75,11 @@ internal class XCameraFixture {
             anyValue<LifecycleOwner>(), anyValue<CameraSelector>(), anyValue<UseCaseGroup>(),
         )
         camera = XCamera(RuntimeEnvironment.getApplication(), producer, previews::add) { future }
+        camera.setFrameReceiver { onFrame(it) }
     }
 
     fun start(completeProvider: Boolean = true) {
-        readiness = camera.bind(lifecycleOwner, executor, { onFrame(it) }, {
+        readiness = camera.bind(lifecycleOwner, executor, {
             availability += it
             onAvailability(it)
         }, errors::add)

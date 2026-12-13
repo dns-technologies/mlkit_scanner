@@ -65,7 +65,7 @@ final class ScannerTests: XCTestCase {
             geometries.append(geometry)
             zooms.append(settings.zoomRatio); isTorchActive = settings.torchEnabled; completion(preparationError)
         }
-        func cancelPendingStart(completion: @escaping () -> Void) { completion() }
+        func cancelPendingStart() {}
         func setCamera(_ cameraData: CameraData) throws {}
         func setFlash(_ enabled: Bool) throws { torches.append(enabled); isTorchActive = enabled }
         func resetFocus() { focusResets += 1 }
@@ -85,6 +85,8 @@ final class ScannerTests: XCTestCase {
             if holdDisposal { finishDisposal = completion } else { completion() }
         }
     }
+
+    // MARK: - Capture settings
 
     func testColdCaptureInitializesTheRequestedCameraDirectly() throws {
         let f = Fixture()
@@ -151,7 +153,7 @@ final class ScannerTests: XCTestCase {
         let configuration = try ScannerConfiguration(arguments: ["zoomRatio": 1.0, "torchEnabled": true])
         f.runtime.captureCamera(viewId: 1, configuration: configuration) { XCTAssertNil($0) }
         f.permissions.removeFirst()(true)
-        f.runtime.releaseCapture(completion: {})
+        f.runtime.releaseCapture()
         f.camera.isTorchActive = false
         f.runtime.onTorchChanged(f.camera, enabled: false)
 
@@ -175,6 +177,8 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(f.camera.focusResets, 1)
         XCTAssertEqual(f.camera.zooms, [1])
     }
+
+    // MARK: - Camera errors
 
     func testControlsPreserveKnownErrorCategories() throws {
         let f = Fixture()
@@ -240,6 +244,8 @@ final class ScannerTests: XCTestCase {
         f.runtime.release()
     }
 
+    // MARK: - Preview ownership
+
     func testGeometryUpdatesOnlyTheSelectedCameraAndIsRetainedForHandoff() throws {
         let f = Fixture()
 
@@ -293,6 +299,8 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(f.previews.count, 2)
         f.runtime.release()
     }
+
+    // MARK: - Recognition
 
     func testPreviewOnlyHandoffsAndDisposalDoNotAllocateAnAnalyzer() throws {
         let f = Fixture()
@@ -376,11 +384,13 @@ final class ScannerTests: XCTestCase {
         XCTAssertNil(f.analyzer.subscription)
     }
 
+    // MARK: - Ownership and permissions
+
     func testHandoffRetainsCameraAndReleaseHasNoNativeGraceTimer() throws {
         let f = Fixture();
         try f.capture(1, zoom: 2); try f.capture(2, zoom: 3)
         XCTAssertEqual(f.allocations, 1); XCTAssertEqual(f.camera.zooms, [2, 3]); XCTAssertEqual(f.camera.pauses, 0)
-        f.runtime.releaseCapture(completion: {})
+        f.runtime.releaseCapture()
         XCTAssertEqual(f.camera.disposals, 0)
         f.runtime.disposeResources(completion: {})
         XCTAssertEqual(f.camera.disposals, 1)
@@ -391,7 +401,7 @@ final class ScannerTests: XCTestCase {
         let f = Fixture();
         var responses: [Error?] = []
         f.runtime.captureCamera(viewId: 1, configuration: try config()) { responses.append($0) }
-        f.runtime.releaseCapture(completion: {})
+        f.runtime.releaseCapture()
         XCTAssertEqual(responses.count, 1); XCTAssertNotNil(responses[0])
         f.permissions.removeFirst()(true)
         XCTAssertEqual(f.allocations, 0); XCTAssertEqual(responses.count, 1)
@@ -469,6 +479,8 @@ final class ScannerTests: XCTestCase {
         try f.runtime.startScan(delay: 0)
         XCTAssertEqual(f.analyzerAllocations, 1)
     }
+
+    // MARK: - Hardware disposal
 
     func testPermanentReleaseDisposesOnceAndRejectsLateResultsAndRestart() throws {
         let f = Fixture()

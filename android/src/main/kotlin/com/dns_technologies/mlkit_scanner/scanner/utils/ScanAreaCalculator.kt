@@ -112,6 +112,7 @@ internal object ScanAreaCalculator {
     /** Rounds this coordinate up to the nearest YUV chroma boundary. */
     private fun Int.roundUpToEven(): Int = (this + 1) and -2
 
+    /** Recognition bounds in source pixels before clipping and chroma alignment. */
     private data class RawCropRect(
         /** Unbounded source-space left coordinate before intersection and chroma alignment. */
         val left: Double,
@@ -147,12 +148,13 @@ internal class ScanAreaState {
         }
     }
 
+    /** Frame geometry and recognition area that determine whether a cached crop is reusable. */
     private data class Input(
         /** Visible frame bounds used as the crop calculation's source region. */
         val frameBounds: Rect,
         /** Frame rotation used to map preview axes into source coordinates. */
         val rotationDegree: Int,
-        /** Recognition configuration included in cache identity. */
+        /** Normalized recognition area used to calculate the cached crop. */
         val scanArea: RecognizeVisorCropRect?,
     )
 }

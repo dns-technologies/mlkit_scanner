@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		C4010001C4010001C4010001 /* UpdateCameraSettingsCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4020001C4020001C4020001 /* UpdateCameraSettingsCommandTests.swift */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
 		5259B04DF191B0C1266D6EA4 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 91DC70DBCA876A06F0C61653 /* Pods_Runner.framework */; };
@@ -20,14 +19,7 @@
 		A1000002A1000002A1000002 /* FrameAnalysisGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000012A1000012A1000012 /* FrameAnalysisGateTests.swift */; };
 		A1000003A1000003A1000003 /* ScannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000013A1000013A1000013 /* ScannerTests.swift */; };
 		B3000001B3000001B3000001 /* CameraTextureOutputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001B2000001B2000001 /* CameraTextureOutputTests.swift */; };
-		B3000003B3000003B3000003 /* BaseScannerCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000003B2000003B2000003 /* BaseScannerCommandTests.swift */; };
-		B3000004B3000004B3000004 /* ScannerCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000004B2000004B2000004 /* ScannerCommandTests.swift */; };
-		B3000007B3000007B3000007 /* GetIosAvailableCamerasCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000007B2000007B2000007 /* GetIosAvailableCamerasCommandTests.swift */; };
-		52A85F28F95D404182A6BBB6 /* SetZoomRatioCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22D1E8CCE7EB4DCFA9A17692 /* SetZoomRatioCommandTests.swift */; };
-		05F9EA7C42E84462AAC51C45 /* ToggleFlashCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58E2E70CFE3B4343BAA6ADDB /* ToggleFlashCommandTests.swift */; };
-		B47FF8AABBC5496E82F4292E /* SetScanDelayCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCB9C485704946DABCC06C87 /* SetScanDelayCommandTests.swift */; };
-		A3E61837650D4A318A78A947 /* SetCropAreaCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 549C4AA36AB54D21B445E3FE /* SetCropAreaCommandTests.swift */; };
-		67E6D8FD912F43EB898A28EF /* CancelScanCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82673E4E8F334E9F89120C6A /* CancelScanCommandTests.swift */; };
+		E9FCA2FCE80E4A6AA4C1ACD0 /* CameraPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4A7785DBC174356887E082D /* CameraPreviewTests.swift */; };
 		B3000017B3000017B3000017 /* BarcodeExtensionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000017B2000017B2000017 /* BarcodeExtensionTests.swift */; };
 		B3000020B3000020B3000020 /* DeviceTypeExtensionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000020B2000020B2000020 /* DeviceTypeExtensionTests.swift */; };
 		B3000021B3000021B3000021 /* PositionExtensionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000021B2000021B2000021 /* PositionExtensionTests.swift */; };
@@ -64,7 +56,6 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		C4020001C4020001C4020001 /* UpdateCameraSettingsCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCameraSettingsCommandTests.swift; sourceTree = "<group>"; };
 		0A1F3B606D5AD687BF625A11 /* Pods-RunnerTests.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.profile.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.profile.xcconfig"; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
@@ -90,14 +81,7 @@
 		A1000013A1000013A1000013 /* ScannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerTests.swift; sourceTree = "<group>"; };
 		A1000014A1000014A1000014 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B2000001B2000001B2000001 /* CameraTextureOutputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraTextureOutputTests.swift; sourceTree = "<group>"; };
-		B2000003B2000003B2000003 /* BaseScannerCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaseScannerCommandTests.swift; sourceTree = "<group>"; };
-		B2000004B2000004B2000004 /* ScannerCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerCommandTests.swift; sourceTree = "<group>"; };
-		B2000007B2000007B2000007 /* GetIosAvailableCamerasCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GetIosAvailableCamerasCommandTests.swift; sourceTree = "<group>"; };
-		22D1E8CCE7EB4DCFA9A17692 /* SetZoomRatioCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetZoomRatioCommandTests.swift; sourceTree = "<group>"; };
-		58E2E70CFE3B4343BAA6ADDB /* ToggleFlashCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToggleFlashCommandTests.swift; sourceTree = "<group>"; };
-		BCB9C485704946DABCC06C87 /* SetScanDelayCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetScanDelayCommandTests.swift; sourceTree = "<group>"; };
-		549C4AA36AB54D21B445E3FE /* SetCropAreaCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetCropAreaCommandTests.swift; sourceTree = "<group>"; };
-		82673E4E8F334E9F89120C6A /* CancelScanCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CancelScanCommandTests.swift; sourceTree = "<group>"; };
+		D4A7785DBC174356887E082D /* CameraPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPreviewTests.swift; sourceTree = "<group>"; };
 		B2000017B2000017B2000017 /* BarcodeExtensionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BarcodeExtensionTests.swift; sourceTree = "<group>"; };
 		B2000020B2000020B2000020 /* DeviceTypeExtensionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceTypeExtensionTests.swift; sourceTree = "<group>"; };
 		B2000021B2000021B2000021 /* PositionExtensionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PositionExtensionTests.swift; sourceTree = "<group>"; };
@@ -204,7 +188,7 @@
 			isa = PBXGroup;
 			children = (
 				B2000001B2000001B2000001 /* CameraTextureOutputTests.swift */,
-				B4000001B4000001B4000001 /* Commands */,
+				D4A7785DBC174356887E082D /* CameraPreviewTests.swift */,
 				B4000003B4000003B4000003 /* Extensions */,
 				B4000004B4000004B4000004 /* MlKit */,
 				B2000028B2000028B2000028 /* MlKitPluginErrorTests.swift */,
@@ -214,30 +198,6 @@
 				B2000031B2000031B2000031 /* SwiftMlkitScannerPluginTests.swift */,
 			);
 			path = RunnerTests;
-			sourceTree = "<group>";
-		};
-		B4000001B4000001B4000001 /* Commands */ = {
-			isa = PBXGroup;
-			children = (
-				B4000002B4000002B4000002 /* Base */,
-				B2000007B2000007B2000007 /* GetIosAvailableCamerasCommandTests.swift */,
-				22D1E8CCE7EB4DCFA9A17692 /* SetZoomRatioCommandTests.swift */,
-				C4020001C4020001C4020001 /* UpdateCameraSettingsCommandTests.swift */,
-				58E2E70CFE3B4343BAA6ADDB /* ToggleFlashCommandTests.swift */,
-				BCB9C485704946DABCC06C87 /* SetScanDelayCommandTests.swift */,
-				549C4AA36AB54D21B445E3FE /* SetCropAreaCommandTests.swift */,
-				82673E4E8F334E9F89120C6A /* CancelScanCommandTests.swift */,
-			);
-			path = Commands;
-			sourceTree = "<group>";
-		};
-		B4000002B4000002B4000002 /* Base */ = {
-			isa = PBXGroup;
-			children = (
-				B2000003B2000003B2000003 /* BaseScannerCommandTests.swift */,
-				B2000004B2000004B2000004 /* ScannerCommandTests.swift */,
-			);
-			path = Base;
 			sourceTree = "<group>";
 		};
 		B4000003B4000003B4000003 /* Extensions */ = {
@@ -503,15 +463,7 @@
 				A1000002A1000002A1000002 /* FrameAnalysisGateTests.swift in Sources */,
 				A1000003A1000003A1000003 /* ScannerTests.swift in Sources */,
 				B3000001B3000001B3000001 /* CameraTextureOutputTests.swift in Sources */,
-				B3000003B3000003B3000003 /* BaseScannerCommandTests.swift in Sources */,
-				B3000004B3000004B3000004 /* ScannerCommandTests.swift in Sources */,
-				B3000007B3000007B3000007 /* GetIosAvailableCamerasCommandTests.swift in Sources */,
-				52A85F28F95D404182A6BBB6 /* SetZoomRatioCommandTests.swift in Sources */,
-				C4010001C4010001C4010001 /* UpdateCameraSettingsCommandTests.swift in Sources */,
-				05F9EA7C42E84462AAC51C45 /* ToggleFlashCommandTests.swift in Sources */,
-				B47FF8AABBC5496E82F4292E /* SetScanDelayCommandTests.swift in Sources */,
-				A3E61837650D4A318A78A947 /* SetCropAreaCommandTests.swift in Sources */,
-				67E6D8FD912F43EB898A28EF /* CancelScanCommandTests.swift in Sources */,
+				E9FCA2FCE80E4A6AA4C1ACD0 /* CameraPreviewTests.swift in Sources */,
 				B3000017B3000017B3000017 /* BarcodeExtensionTests.swift in Sources */,
 				B3000020B3000020B3000020 /* DeviceTypeExtensionTests.swift in Sources */,
 				B3000021B3000021B3000021 /* PositionExtensionTests.swift in Sources */,

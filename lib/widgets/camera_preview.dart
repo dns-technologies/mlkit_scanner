@@ -13,13 +13,13 @@ class CameraPreview extends StatelessWidget {
   /// Whether to display a retained image instead of live texture frames.
   final bool paused;
 
-  /// Receives failures to retain this widget's paused preview image.
+  /// Called with the error and stack trace if saving a preview frame fails.
   final void Function(Object, StackTrace)? onError;
 
   /// Key for accessing retained-frame state and awaiting image capture.
   final GlobalKey<FrozenPreviewState>? frameKey;
 
-  /// Determines whether the current frame may be retained.
+  /// Called before a frame copy to check whether this preview may still be saved.
   final bool Function()? canRetainFrame;
 
   @override

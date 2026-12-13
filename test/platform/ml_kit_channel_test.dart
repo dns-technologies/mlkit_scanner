@@ -73,6 +73,7 @@ void main() {
 
     for (final command in commands.entries) {
       test('${command.key} exposes typed permission failures', () async {
+        if (command.key == 'unsubscribePreview') await channel.subscribePreview(subscriptionId: 'preview');
         h.handler = (_) async => throw PlatformException(code: '2', message: 'Permission denied');
 
         await expectLater(
@@ -82,6 +83,7 @@ void main() {
       });
 
       test('${command.key} exposes unknown failures without losing their code', () async {
+        if (command.key == 'unsubscribePreview') await channel.subscribePreview(subscriptionId: 'preview');
         h.handler = (_) async => throw PlatformException(code: 'new-code', message: 'Unexpected failure');
 
         await expectLater(command.value(), throwsA(isA<UnknownScannerException>().having((error) => error.code, 'code', 'new-code')));
@@ -110,10 +112,47 @@ void main() {
         'state': 'streaming',
       };
 
+      test('one native update reaches independent listeners until each unsubscribes', () async {
+        final events = <String>[];
+        addTearDown(channel.previewEvents.listen((event) => events.add(event.subscriptionId)).cancel);
+        final a = await channel.subscribePreview();
+        final b = await channel.subscribePreview();
+        final source = h.previewId;
+        final update = MethodCall('onPreviewState', {'subscriptionId': source, 'description': description(1)});
+
+        await h.send(update);
+        await channel.unsubscribePreview(a.subscriptionId);
+        await h.send(update);
+        await channel.unsubscribePreview(b.subscriptionId);
+        await h.send(update);
+
+        expect(a.subscriptionId, isNot(b.subscriptionId));
+        expect(events, [a.subscriptionId, b.subscriptionId, b.subscriptionId]);
+        expect(h.methods.where((method) => method == 'unsubscribePreview'), hasLength(1));
+        expect(h.calls.last.arguments, containsPair('subscriptionId', source));
+      });
+
+      test('unsubscribing during a preview callback suppresses remaining deliveries', () async {
+        final a = await channel.subscribePreview();
+        final b = await channel.subscribePreview();
+        final events = <String>[];
+        addTearDown(
+          channel.previewEvents.listen((event) {
+            events.add(event.subscriptionId);
+            channel.unsubscribePreview(b.subscriptionId);
+          }).cancel,
+        );
+
+        await h.send(MethodCall('onPreviewState', {'subscriptionId': h.previewId, 'description': null}));
+        await channel.unsubscribePreview(a.subscriptionId);
+
+        expect(events, [a.subscriptionId]);
+      });
+
       test('invalid initial preview metadata releases its allocated endpoint', () async {
         h.handler = (call) async {
           if (call.method == 'subscribePreview') {
-            return {'subscriptionId': 'invalid-preview', 'description': description(9)..['width'] = 0};
+            return {'description': description(9)..['width'] = 0};
           }
           return null;
         };
@@ -122,7 +161,7 @@ void main() {
 
         final cleanup = h.calls.where((call) => call.method == 'unsubscribePreview');
         expect(cleanup, hasLength(1));
-        expect(cleanup.single.arguments, containsPair('subscriptionId', 'invalid-preview'));
+        expect(cleanup.single.arguments, containsPair('subscriptionId', h.previewId));
       });
     });
   });

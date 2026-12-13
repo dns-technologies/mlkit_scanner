@@ -8,7 +8,7 @@ final class CameraTextureOutputTests: XCTestCase {
         let registry = RecordingTextureRegistry()
         let texture = CameraTextureOutput(registry: registry)
         var descriptions: [CameraPreviewDescription?] = []
-        texture.publish = { descriptions.append($0) }
+        texture.setPreviewListener { descriptions.append($0) }
         XCTAssertNil(texture.copyPixelBuffer())
         var buffer: CVPixelBuffer?
         XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 16, 8, kCVPixelFormatType_32BGRA, nil, &buffer), kCVReturnSuccess)

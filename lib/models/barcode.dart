@@ -14,10 +14,10 @@ class Barcode {
     );
   }
 
-  /// Barcode value as it was encoded in the barcode.
+  /// Original text encoded in the barcode.
   final String rawValue;
 
-  /// Barcode value in a user-friendly format.
+  /// Text formatted for display, if available.
   final String? displayValue;
 
   /// Encoding symbology, independent of the decoded content type.

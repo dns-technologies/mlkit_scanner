@@ -23,11 +23,11 @@ import kotlinx.coroutines.ensureActive
  */
 @MainThread
 internal class PermissionGateway(
-    /** Checks current Android grants, including after an Activity replacement. */
+    /** Checks whether the given Activity already has the requested permission. */
     private val permissionChecker: (Activity, String) -> Boolean = { activity, permission ->
         ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
     },
-    /** Dispatches one runtime permission prompt with its correlation code. */
+    /** Requests a system permission prompt for the supplied Activity, permission and request code. */
     private val permissionRequester: (Activity, String, Int) -> Unit =
         { activity, permission, requestCode ->
             ActivityCompat.requestPermissions(activity, arrayOf(permission), requestCode)
@@ -35,7 +35,7 @@ internal class PermissionGateway(
 ) {
     /** Activity retained between attach and detach calls. */
     private var activity: Activity? = null
-    /** Insertion-ordered requests sharing one Android prompt at a time. */
+    /** Outstanding requests in prompt order, grouped by permission. */
     private val pendingRequests = linkedMapOf<String, PermissionRequest>()
 
     /** Rechecks the outstanding request and resumes queued work on the new Activity. */
@@ -52,7 +52,7 @@ internal class PermissionGateway(
         activity = null
     }
 
-    /** Releases all owned requests before resuming their callers; repeated detach is harmless. */
+    /** Ends the Activity attachment and completes all outstanding requests as denied. Safe to repeat. */
     fun detachFinal() {
         activity = null
         val requests = pendingRequests.values.toList()
@@ -60,7 +60,7 @@ internal class PermissionGateway(
         requests.forEach { it.result.complete(false) }
     }
 
-    /** Requests camera access. */
+    /** Returns whether camera access is granted, prompting the user if needed. */
     suspend fun requestCameraPermission(): Boolean =
         requestPermission(Manifest.permission.CAMERA, requestCode = 0)
 
@@ -104,9 +104,7 @@ internal class PermissionGateway(
         }
     }
 
-    /**
-     * Consumes only the dispatched request's callback; malformed or interrupted results deny it.
-     */
+    /** Handles the active prompt's result. Returns false for unrelated callbacks. Invalid results deny access. */
     fun onPermissionResult(
         requestCode: Int,
         permissions: Array<String>,
@@ -197,7 +195,7 @@ internal class PermissionGateway(
         var isDispatched = false
             private set
 
-        /** Requests the system permission prompt. */
+        /** Opens the system prompt and marks this request as awaiting an Android result. */
         fun dispatch(activity: Activity, requester: (Activity, String, Int) -> Unit) {
             // Publish correlation before Android can invoke a synchronous callback.
             isDispatched = true

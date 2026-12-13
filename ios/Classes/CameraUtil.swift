@@ -9,10 +9,10 @@ import Foundation
 import AVFoundation
 
 /// Discovers capture devices that meet the supported camera criteria.
-class CameraUtil {
+enum CameraUtil {
 
-    /// Discovers supported video cameras, including both front and rear positions.
-    func getAvailableCameras() -> [AVCaptureDevice] {
+    /// Returns channel descriptors for supported front and rear video cameras.
+    static func availableCameras() -> [[String: Any]] {
         var deviceTypes: [AVCaptureDevice.DeviceType] = [
             .builtInWideAngleCamera,
             .builtInTelephotoCamera,
@@ -27,6 +27,6 @@ class CameraUtil {
         }
 
         let discoverySession = AVCaptureDevice.DiscoverySession(deviceTypes: deviceTypes, mediaType: .video, position: .unspecified)
-        return discoverySession.devices
+        return discoverySession.devices.filter { $0.isSupported }.map { $0.toCameraData().toJson() }
     }
 }

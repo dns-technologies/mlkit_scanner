@@ -53,7 +53,7 @@ internal class XCamera(
     context: Context,
     producer: TextureRegistry.SurfaceProducer,
     publish: (CameraPreviewDescription?) -> Unit = {},
-    /** Loads the process camera provider; injectable for deterministic binding tests. */
+    /** Supplies the process camera provider for a new binding attempt. */
     private val providerLoader: () -> ListenableFuture<ProcessCameraProvider> = {
         ProcessCameraProvider.getInstance(context.applicationContext)
     },
@@ -72,26 +72,20 @@ internal class XCamera(
 
     /** Loaded process provider used to unbind only this adapter's use cases. */
     private var provider: ProcessCameraProvider? = null
-    /** Frame receiver policy retained across bindings and temporary surface loss. */
-    private var selectFrameReceiver: (Start) -> OnCameraFrame? = Start::onFrame
-    /** Current SDK binding identity, visible to camera and analysis callbacks. */
-    @Volatile private var binding: Binding? = null
+    /** Analysis endpoint retained across temporary surface loss, or null for preview only. */
+    private var frameReceiver: OnCameraFrame? = null
+    /** Current binding phase shared with camera and analysis callbacks. */
+    @Volatile private var state: BindingState = Idle()
+    /** The currently attached use cases, if any. */
+    private val binding: Binding? get() = state as? Binding
     /** Latest preview viewport size, published to the analysis worker. */
     @Volatile private var previewSize = Size(1, 1)
-    /** Startup request still awaiting its provider and use-case binding. */
-    private var pending: Start? = null
-    /** Terminal flag rejecting new bindings and late callbacks. */
-    private var disposed = false
     /** Completion shared by callers waiting for the current binding to open. */
     private var readiness = CompletableDeferred<Unit>()
-    /** Current attempt identity, retained through cleanup to reject obsolete failures. */
-    private var currentStart: Start? = null
     override val torchEnabled: Boolean?
         get() = binding?.camera?.cameraInfo?.torchState?.value?.let { it == androidx.camera.core.TorchState.ON }
     override val isReady: Boolean
-        get() = !disposed && binding?.initialized == true && binding?.availability == CameraAvailability.Open
-    /** Startup context retained only while Flutter's surface is unavailable. */
-    private var suspended: Start? = null
+        get() = binding?.let { it.initialized && it.availability == CameraAvailability.Open } == true
     /** Current default-display rotation. */
     private val rotation: Int
         get() = displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
@@ -114,58 +108,51 @@ internal class XCamera(
 
     init {
         displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
-        output.onSurfaceLost = {
-            currentStart = null
-            val start = binding?.start ?: pending
-            suspended = start
-            detachBinding()
+        output.setSurfaceCallbacks(::onSurfaceLost, ::onSurfaceRestored)
+    }
+
+    /** Detaches the camera while retaining the active or pending start request for surface restoration. */
+    private fun onSurfaceLost() {
+        val start = when (val current = state) {
+            is Start -> current
+            is Binding -> current.start
+            else -> return
         }
-        output.onSurfaceRestored = {
-            val start = suspended
-            suspended = null
-            if (start != null && !disposed)
-                bind(
-                    start.owner,
-                    start.executor,
-                    start.onFrame,
-                    start.onAvailability,
-                    start.onError,
-                )
-        }
+        detachBinding(Suspended(start))
+    }
+
+    /** Restarts a suspended binding without interrupting callers waiting for the camera to open. */
+    private fun onSurfaceRestored() {
+        val suspended = state as? Suspended ?: return
+        startBinding(suspended.start.copy())
     }
 
     override fun updateGeometry(size: Size) {
         previewSize = size
     }
 
-    override fun isBound() = binding != null
-
     override fun bind(
         lifecycleOwner: LifecycleOwner,
         analysisExecutor: ExecutorService,
-        onFrame: OnCameraFrame,
         onAvailabilityChanged: OnCameraAvailabilityChanged,
         onError: OnError,
     ): Deferred<Unit> {
-        if (disposed) throw PluginError.CameraSessionDisposed
-        if (binding != null || pending != null || suspended != null) return readiness
-        if (readiness.isCompleted) readiness = CompletableDeferred()
-        val completion = readiness
-        val start =
-            Start(lifecycleOwner, analysisExecutor, onFrame, onAvailabilityChanged, onError)
-        startBinding(start)
-        return completion
+        return when (state) {
+            Disposed -> throw PluginError.CameraSessionDisposed
+            is Idle -> startBinding(Start(lifecycleOwner, analysisExecutor, onAvailabilityChanged, onError))
+            else -> readiness
+        }
     }
 
-    /** Installs one SDK binding while keeping the completion independent of its waiters. */
-    private fun startBinding(start: Start) {
-        currentStart = start
+    /** Starts one SDK binding, preserving the original completion across surface loss. */
+    private fun startBinding(start: Start): Deferred<Unit> {
+        if (readiness.isCompleted) readiness = CompletableDeferred()
         val completion = readiness
-        pending = start
         val future = providerLoader()
+        state = start
         future.addListener(
             {
-                if (pending !== start || disposed) return@addListener
+                if (state !== start) return@addListener
                 var attemptedPreview: Preview? = null
                 var attemptedAnalysis: ImageAnalysis? = null
                 try {
@@ -176,7 +163,7 @@ internal class XCamera(
                     val analysis =
                         ImageAnalysis.Builder()
                             .setTargetRotation(rotation)
-                            .setResolutionSelector(RESOULTION)
+                            .setResolutionSelector(RESOLUTION)
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
                     attemptedAnalysis = analysis
@@ -197,51 +184,46 @@ internal class XCamera(
                             CameraSelector.DEFAULT_BACK_CAMERA,
                             group,
                         )
-                    if (pending !== start || disposed) {
+                    if (state !== start) {
                         loaded.unbind(preview, analysis)
                         analysis.clearAnalyzer()
                         return@addListener
                     }
                     val current = Binding(start, camera, preview, analysis)
-                    pending = null
-                    binding = current
-                    current.setFrameReceiver(selectFrameReceiver(start))
+                    state = current
+                    current.setFrameReceiver(frameReceiver)
                     camera.cameraInfo.cameraState.observeForever(current.observer)
-                    if (binding === current && !disposed) {
+                    if (binding === current) {
                         current.initialized = true
                         current.publishAvailability()
                     }
                 } catch (error: Exception) {
-                    if (pending === start) pending = null
-                    if (binding?.start === start) detachBinding()
-                    else {
+                    // Cleanup may start a replacement synchronously. Only the original idle
+                    // state can report this attempt's failure to its waiters and owner.
+                    val idle = Idle()
+                    if (binding?.start === start) {
+                        detachBinding(idle)
+                    } else {
+                        if (state === start) state = idle
                         val cases = listOfNotNull(attemptedPreview, attemptedAnalysis)
                         if (cases.isNotEmpty()) provider?.unbind(*cases.toTypedArray())
                         attemptedAnalysis?.clearAnalyzer()
                     }
-                    if (currentStart === start && !disposed) {
-                        try {
-                            completion.completeExceptionally(error)
-                            if (currentStart === start && !disposed) start.onError(error)
-                        } finally {
-                            if (currentStart === start) currentStart = null
-                        }
+                    if (state === idle) {
+                        completion.completeExceptionally(error)
+                        if (state === idle) start.onError(error)
                     }
                 }
             },
             mainExecutor,
         )
-    }
-
-    override fun setFrameReceiver(onFrame: OnCameraFrame?) {
-        selectFrameReceiver = { onFrame }
-        binding?.setFrameReceiver(onFrame)
+        return completion
     }
 
     /** Creates a camera preview with frame-readiness notifications. */
     private fun createPreview(start: Start): Preview {
         val builder =
-            Preview.Builder().setTargetRotation(rotation).setResolutionSelector(RESOULTION)
+            Preview.Builder().setTargetRotation(rotation).setResolutionSelector(RESOLUTION)
         // Track captures on main only until the current surface has its first completed frame.
         Camera2Interop.Extender(builder)
             .setSessionCaptureCallback(
@@ -298,6 +280,14 @@ internal class XCamera(
             )
         return builder.build().also { it.setSurfaceProvider(output) }
     }
+
+    override fun setFrameReceiver(onFrame: OnCameraFrame?) {
+        if (state === Disposed) return
+        frameReceiver = onFrame
+        binding?.setFrameReceiver(onFrame)
+    }
+
+    override fun isBound() = binding != null
 
     override fun resetFocus(): Deferred<Unit> {
         val current = binding ?: throw PluginError.CameraIsNotInitialized
@@ -369,18 +359,24 @@ internal class XCamera(
     private fun requireCamera() = binding?.camera ?: throw PluginError.CameraIsNotInitialized
 
     override fun unbind() {
-        currentStart = null
-        suspended = null
-        readiness.cancel()
-        readiness = CompletableDeferred()
-        detachBinding()
+        if (state !== Disposed) stopBinding(Idle())
     }
 
-    /** Detaches use cases, preserving pending starts across temporary surface loss. */
-    private fun detachBinding() {
-        pending = null
+    /** Stops the binding and cancels pending requests for camera readiness. */
+    private fun stopBinding(next: BindingState) {
+        val waiting = readiness
+        readiness = CompletableDeferred()
+        try {
+            detachBinding(next)
+        } finally {
+            waiting.cancel()
+        }
+    }
+
+    /** Detaches the current camera and reports closure. Callbacks observe [next] even during cleanup. */
+    private fun detachBinding(next: BindingState) {
         val previous = binding
-        binding = null
+        state = next
         if (readiness.isCompleted) readiness = CompletableDeferred()
         if (previous != null) {
             previous.camera.cameraInfo.cameraState.removeObserver(previous.observer)
@@ -392,33 +388,42 @@ internal class XCamera(
     }
 
     override fun dispose() {
-        if (disposed) return
-        disposed = true
-        suspended = null
-        selectFrameReceiver = { null }
+        if (state === Disposed) return
+        frameReceiver = null
         val failures = ExceptionCollector()
-        failures.attempt(::unbind)
+        failures.attempt { stopBinding(Disposed) }
         failures.attempt(output::dispose)
         failures.attempt { displayManager.unregisterDisplayListener(displayListener) }
         failures.attempt(nv21Converter::dispose)
         failures.throwIfFailed()
     }
 
-    private class Start(
+    /** Mutually exclusive phases of a camera binding. */
+    private sealed interface BindingState
+
+    /** Unbound camera that can accept a new start request. */
+    private class Idle : BindingState
+
+    /** Pending camera start retained while the preview surface is unavailable. */
+    private class Suspended(val start: Start) : BindingState
+
+    /** Terminal state that rejects new bindings and stale callbacks. */
+    private object Disposed : BindingState
+
+    /** Request for a single attempt to bind the camera to an Activity. */
+    private data class Start(
         /** Activity lifecycle borrowed for this binding attempt. */
         val owner: LifecycleOwner,
         /** Worker that owns frame analysis callbacks. */
         val executor: ExecutorService,
-        /** Consumer of each camera frame while its borrowed buffer remains valid. */
-        val onFrame: OnCameraFrame,
-        /** Receives camera readiness transitions for this binding. */
+        /** Called when the camera opens or becomes unavailable during this binding. */
         val onAvailability: OnCameraAvailabilityChanged,
-        /** Reports terminal startup failures to the scanner. */
+        /** Called with the exception that prevented camera startup. */
         val onError: OnError,
-    )
+    ) : BindingState
 
     private inner class Binding(
-        /** Startup context whose identity owns this bound camera. */
+        /** Start request associated with these bound use cases. */
         val start: Start,
         /** CameraX camera used for readiness observation and device controls. */
         val camera: AndroidXCamera,
@@ -426,17 +431,17 @@ internal class XCamera(
         val preview: Preview,
         /** Frame-analysis use case owned by this binding. */
         val analysis: ImageAnalysis,
-    ) {
+    ) : BindingState {
         /** Last delivered state used to suppress duplicate readiness notifications. */
         var availability: CameraAvailability? = null
             private set
-        /** Whether binding setup returned without disposal or callback failure. */
+        /** Whether binding setup is complete and camera availability can be reported. */
         var initialized = false
         /** Whether a confirmed closed device can use its default metering on the first capture. */
         var canSkipFirstFocusReset = false
-        /** Current analysis endpoint; queued callbacks must match it and the binding. */
+        /** Current frame analyzer, or null while only preview is active. */
         @Volatile private var analyzer: ImageAnalysis.Analyzer? = null
-        /** Converts CameraX state changes into deduplicated availability events. */
+        /** Observer for device availability changes during this camera binding. */
         val observer =
             Observer<AndroidXCameraState> { state ->
                 if (binding === this) updateAvailability(state)
@@ -468,7 +473,7 @@ internal class XCamera(
             else if (previous != null) analysis.clearAnalyzer()
         }
 
-        /** Converts SDK state without publishing duplicate device transitions. */
+        /** Updates device readiness and reports changes to the current binding's listener. */
         private fun updateAvailability(state: AndroidXCameraState) {
             // A clean initial CLOSED state confirms default metering and saves waiting for a reset.
             // An already open device can be shared and may still have a metering region.
@@ -497,7 +502,7 @@ internal class XCamera(
             if (initialized) publishAvailability()
         }
 
-        /** Publishes only after setup, so observers see the readiness being reported. */
+        /** Notifies the listener of the current device state and completes pending waits when the camera is ready. */
         fun publishAvailability() {
             val state = availability ?: return
             start.onAvailability(state)
@@ -507,7 +512,7 @@ internal class XCamera(
 
     companion object {
         /** Resolution policy shared by preview and analysis. */
-        private val RESOULTION =
+        private val RESOLUTION =
             ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                 .setResolutionStrategy(
@@ -543,9 +548,10 @@ internal class XCamera(
             }
         }
 
-        /** Bridges SDK completion and cancellation while preserving native failure causes. */
+        /** Returns a cancellable camera operation that preserves the original cause of SDK failures. */
         fun cameraCall(message: String, call: () -> ListenableFuture<*>): Deferred<Unit> {
             val result = CompletableDeferred<Unit>()
+            /** Completes the camera operation with the underlying SDK failure as its cause. */
             fun fail(error: Exception) {
                 val cause = if (error is ExecutionException) error.cause ?: error else error
                 result.completeExceptionally(

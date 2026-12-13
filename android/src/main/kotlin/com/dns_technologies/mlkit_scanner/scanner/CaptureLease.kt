@@ -1,121 +1,119 @@
 package com.dns_technologies.mlkit_scanner.scanner
 
 import com.dns_technologies.mlkit_scanner.PluginError
-import com.dns_technologies.mlkit_scanner.commands.base.BaseScannerCommand
-import io.flutter.plugin.common.MethodChannel
+import com.dns_technologies.mlkit_scanner.fail
+import io.flutter.plugin.common.MethodChannel.Result
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 
 /**
- * An actual camera-control lease and the work that is cancelled when it closes.
+ * Exclusive camera ownership and the operations cancelled when ownership ends.
  *
- * @property consumer Consumer that exclusively owns this capture lifetime.
+ * @property consumer Consumer that owns this capture.
+ * @property id Capture identifier shared by commands and events.
  */
 internal class CaptureLease(val consumer: ScannerConsumer, val id: String) {
     /** Main-thread supervisor cancelled when capture ownership is revoked. */
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    /** Child lease that owns recognition result delivery. */
-    var scanLease: ScanLease? = null
-    /** Configuration work that a repeat capture can supersede under the same ID. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** Current recognition request, absent after cancellation or a failed start. */
+    private var scan: Scan? = null
+    /** ID of the subscription eligible to receive results, or null while recognition is inactive or starting. */
+    val activeSubscriptionId: String? get() = scan?.takeIf { it.pendingDelay == null }?.id
+    /** Pending camera setup that a new capture with the same ID can replace. */
     private var captureWork: Job? = null
-    val configurationInProgress: Boolean get() = captureWork?.isCompleted == false
+    /** Whether scan commands can still be queued for a pending camera setup. */
+    val configuring: Boolean get() = !configured && captureWork != null
+    /** Whether the current capture has acknowledged its camera settings. */
     var configured = false
         private set
-    /** Whether this lifetime has been permanently revoked. */
-    var closed = false
-        private set
 
-    /** Unfinished channel replies that must fail when the lease closes. */
-    private val replies = mutableSetOf<PendingReply>()
+    /** Applies a control immediately and reports cancellation even if the device finishes late. */
+    fun launchControl(reply: Result, action: suspend () -> Unit) {
+        val work = scope.async(start = CoroutineStart.UNDISPATCHED) {
+            ensureActive()
+            action()
+        }
+        work.invokeOnCompletion { error -> reply.complete(true, error) }
+    }
 
-    /** Registers an at-most-once reply and removes it when completed. */
-    fun reply(result: MethodChannel.Result): PendingReply =
-        PendingReply(result) { replies.remove(it) }.also { replies += it }
+    /** Completes a call once, translating capture cancellation into the channel disposal error. */
+    private fun Result.complete(value: Any?, error: Throwable?) {
+        when (error) {
+            null -> success(value)
+            is CancellationException -> fail(PluginError.CameraSessionDisposed)
+            else -> fail(error)
+        }
+    }
 
-    /** Replaces and cancels prior configuration work before starting the new work. */
-    fun launchCapture(reply: PendingReply, action: suspend CoroutineScope.() -> Unit) {
-        // Register the new job first so completion of the previous job cannot clear it.
-        val next = scope.launch(start = CoroutineStart.LAZY, block = action)
+    /** Starts camera setup and cancels the previous attempt. Each request receives one reply, even if cancelled before startup. */
+    fun launchCapture(reply: Result, action: suspend CoroutineScope.() -> Unit) {
+        val next = scope.async(start = CoroutineStart.LAZY, block = action)
         val previous = captureWork
         captureWork = next
         configured = false
-        next.invokeOnCompletion { cause ->
+        next.invokeOnCompletion { error ->
             if (captureWork === next) captureWork = null
-            if (cause is CancellationException) {
-                BaseScannerCommand.reportScannerError(reply, PluginError.CameraSessionDisposed)
-            }
+            reply.complete(null, error)
         }
+        // Cancelling the previous request may synchronously start another capture.
         previous?.cancel()
         next.start()
     }
 
+    /** Allows subsequent scans to start immediately after camera setup succeeds. */
     fun markConfigured() {
         configured = true
     }
 
-    /** Replaces the result lease, permanently closing the previous endpoint. */
-    fun startScan(id: String, periodMs: Int): ScanLease {
+    /** Replaces the subscription immediately, even while the camera is starting. */
+    fun startScan(id: String, periodMs: Int) {
+        if (!scope.isActive) throw PluginError.CameraSessionDisposed
         if (id.isEmpty()) throw PluginError.InvalidArguments
-        scanLease?.close()
-        return ScanLease(id, periodMs).also { scanLease = it }
+        scan = Scan(id, periodMs)
     }
 
-    /** Permanently revokes this lifetime and its outstanding work. */
+    /** Sets the recognition cooldown in milliseconds for a scan awaiting camera setup. */
+    fun updatePendingPeriod(value: Int) {
+        scan?.takeIf { it.pendingDelay != null }?.pendingDelay = value
+    }
+
+    /** Starts the pending scan and enables result delivery only if the request remains current. */
+    fun activateScan(start: (Int) -> Unit) {
+        val request = scan ?: return
+        val delay = request.pendingDelay ?: return
+        try {
+            start(delay)
+            request.pendingDelay = null
+        } catch (error: Exception) {
+            if (scan === request) scan = null
+            throw error
+        }
+    }
+
+    /** Revokes recognition independently of camera ownership. */
+    fun cancelScan() {
+        scan = null
+    }
+
+    /** Cancels camera setup and controls and revokes recognition. */
     fun close() {
-        if (closed) return
-        closed = true
-        configured = false
-        scanLease?.close()
-        scanLease = null
+        cancelScan()
         scope.cancel()
-        replies.toList().forEach { BaseScannerCommand.reportScannerError(it, PluginError.CameraSessionDisposed) }
-    }
-}
-
-/** Recognition result lease with permanent revocation of delivery. */
-internal class ScanLease(val id: String, var periodMs: Int) {
-    /** Whether barcode delivery is enabled for this subscription. */
-    var enabled = false
-    /** Whether this subscription has been permanently revoked. */
-    var closed = false
-        private set
-
-    /** Permanently disables barcode delivery for this subscription. */
-    fun close() {
-        closed = true
-        enabled = false
-    }
-}
-
-/** Completes each platform call at most once. */
-internal class PendingReply(
-    /** Original Flutter reply completed by the winning response path. */
-    private val target: MethodChannel.Result,
-    /** Completion callback invoked before delivering the response. */
-    private val onComplete: (PendingReply) -> Unit,
-) : MethodChannel.Result {
-    /** Prevents repeated response delivery. */
-    private var completed = false
-
-    /** Delivers a response at most once, including during reentrant callbacks. */
-    private fun complete(action: () -> Unit) {
-        if (completed) return
-        completed = true
-        onComplete(this)
-        action()
     }
 
-    override fun success(value: Any?) = complete { target.success(value) }
-
-    override fun error(code: String, message: String?, details: Any?) = complete {
-        target.error(code, message, details)
-    }
-
-    override fun notImplemented() = complete { target.notImplemented() }
+    /**
+     * Recognition subscription for a single capture.
+     *
+     * @property id Identifier attached to results for this subscription.
+     * @property pendingDelay Cooldown in milliseconds, or null once recognition is active.
+     */
+    private class Scan(val id: String, var pendingDelay: Int?)
 }

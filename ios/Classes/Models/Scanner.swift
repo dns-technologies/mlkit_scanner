@@ -5,19 +5,30 @@ import UIKit
 /// Coordinates camera ownership, recognition and resource lifetime on the main thread.
 /// Suspends camera work while the application is backgrounded.
 final class Scanner {
-    /// One capture request whose identity remains stable across asynchronous callbacks.
+    /// Camera ownership request that retains the desired settings and viewport throughout capture.
     private final class Capture {
-        /// Concrete consumer identity owning this capture request.
-        let consumer: ScannerConsumer
+        /// Logical owner of this camera request.
+        let viewId: Int64
+        /// Latest viewport dimensions, including changes during startup.
+        private(set) var size: CGSize
         /// Immutable settings captured when ownership was requested.
         let configuration: ScannerConfiguration
-        /// Capture response awaiting completion.
+        /// One-time callback receiving a startup error or nil when the preview is ready.
         private var completion: ((Error?) -> Void)?
 
-        init(consumer: ScannerConsumer, configuration: ScannerConfiguration, completion: @escaping (Error?) -> Void) {
-            self.consumer = consumer
+        /// Whether this capture is still awaiting a startup result.
+        var isPending: Bool { completion != nil }
+
+        init(viewId: Int64, size: CGSize, configuration: ScannerConfiguration, completion: @escaping (Error?) -> Void) {
+            self.viewId = viewId
+            self.size = size
             self.configuration = configuration
             self.completion = completion
+        }
+
+        /// Retains geometry for the next camera configuration.
+        func updateGeometry(_ size: CGSize) {
+            self.size = size
         }
 
         /// Delivers the response at most once, including during reentrant callbacks.
@@ -28,59 +39,50 @@ final class Scanner {
         }
     }
 
-    /// Consumer currently owning camera controls on main.
-    private var selected: ScannerConsumer?
+    /// Current camera owner, including a request still waiting for activation.
+    private var selected: Capture?
 
     /// Shared native camera retained across ownership handoffs.
     private var camera: CameraPreviewing?
 
-    /// Reusable recognizer attached to the active scan subscription.
-    private var analyzer: BarcodeAnalyzing?
-
-    /// Current recognition area of the prepared camera, including before scanning starts.
-    private var recognitionCropRect: CropRect?
-
-    /// Current camera capture request.
-    private var capture: Capture?
+    /// Recognition settings and analyzer shared across camera handoffs.
+    private let recognition: BarcodeRecognition
 
     /// Last acknowledged settings of the shared camera.
     private var appliedConfiguration: ScannerConfiguration?
     /// Preview geometry acknowledged with the camera settings.
     private var appliedGeometry: CGSize?
-    /// Whether a gesture requires restoring capture autofocus.
+    /// Whether the next capture needs to restore autofocus after a focus gesture or geometry change.
     private var focusNeedsReset = true
 
     /// In-flight camera disposal and callbacks waiting for it to finish.
     private var disposal: HardwareDisposal?
 
-    /// Whether this hardware bridge has permanently released its resources.
+    /// Whether the scanner has permanently stopped accepting camera work.
     private var isReleased = false
 
     /// Whether application lifecycle currently prevents capture.
     private var isBackgrounded = UIApplication.shared.applicationState == .background
 
-    /// Main-thread barcode callback scoped to the owning consumer.
+    /// Called on the main thread with the current consumer ID and a recognized barcode.
     private let onScanResult: (Int64, ScannerBarcode) -> Void
 
-    /// Main-thread torch callback scoped to the owning consumer.
+    /// Called on the main thread with the current consumer ID and the observed torch state.
     private let onTorchChanged: (Int64, Bool) -> Void
 
-    /// Publishes preview state only from the currently owned camera.
+    /// Called with new preview metadata, or nil when the current camera output is withdrawn.
     private let onPreviewChanged: (CameraPreviewDescription?) -> Void
 
-    /// Creates the shared native session adapter when needed.
+    /// Factory for the shared camera session used across captures.
     private let cameraFactory: () -> CameraPreviewing
 
-    /// Creates the recognition backend when scanning first starts on the prepared camera.
-    private let analyzerFactory: () -> BarcodeAnalyzing
-
-    /// Requests camera permission before admitting a capture.
+    /// Called before camera setup to obtain the current permission decision.
     private let requestPermission: (@escaping (Bool) -> Void) -> Void
 
     /// Notification center used for application lifecycle observation.
     private let notificationCenter: NotificationCenter
 
-    /// Lifecycle tokens removed when this bridge is released.
+    /// Observer tokens for app background and foreground transitions.
     private var observers: [NSObjectProtocol] = []
 
     init(onScanResult: @escaping (Int64, ScannerBarcode) -> Void,
@@ -94,7 +96,7 @@ final class Scanner {
         self.onTorchChanged = onTorchChanged
         self.onPreviewChanged = onPreviewChanged
         self.cameraFactory = cameraFactory
-        self.analyzerFactory = analyzerFactory
+        recognition = BarcodeRecognition(factory: analyzerFactory)
         self.requestPermission = requestPermission
         self.notificationCenter = notificationCenter
         observers = [notificationCenter.addObserver(forName: UIApplication.didEnterBackgroundNotification,
@@ -110,7 +112,7 @@ final class Scanner {
         if Thread.isMainThread { action() } else { DispatchQueue.main.async(execute: action) }
     }
 
-    /// Returns current permission or requests access when still undetermined.
+    /// Reports whether the app has camera access, prompting the user when permission is undetermined.
     private static func requestCameraPermission(_ completion: @escaping (Bool) -> Void) {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: completion(true)
@@ -123,23 +125,21 @@ final class Scanner {
     func updateGeometry(viewId: Int64, size: CGSize) throws {
         guard let consumer = selected, consumer.viewId == viewId else { throw MlKitPluginError.cameraSessionDisposed }
         if appliedGeometry != size { focusNeedsReset = true }
-        consumer.size = size
+        consumer.updateGeometry(size)
         camera?.updateGeometry(size)
         appliedGeometry = size
     }
 
-    /// Acquires the shared camera with the supplied settings and preview geometry.
+    /// Requests camera ownership with the supplied settings and viewport.
+    /// Completion receives a startup error or nil when the preview is ready.
     func captureCamera(viewId: Int64, configuration: ScannerConfiguration, geometry: CGSize = CGSize(width: 1, height: 1), completion: @escaping (Error?) -> Void) {
         guard !isReleased, !isBackgrounded else {
             completion(MlKitPluginError.cameraSessionDisposed)
             return
         }
-        releaseCapture(completion: {})
-        let target = ScannerConsumer(viewId)
-        target.size = geometry
-        selected = target
-        let request = Capture(consumer: target, configuration: configuration, completion: completion)
-        capture = request
+        releaseCapture()
+        let request = Capture(viewId: viewId, size: geometry, configuration: configuration, completion: completion)
+        selected = request
         requestPermission { [weak self, weak request] granted in
             Self.onMain {
                 guard let self = self, let request = request, self.isCurrent(request) else { return }
@@ -153,22 +153,19 @@ final class Scanner {
     }
 
     /// Revokes the owner immediately; the shared texture and running camera survive a handoff.
-    func releaseCapture(completion: @escaping () -> Void) {
-        guard selected != nil || capture != nil else { completion(); return }
+    func releaseCapture() {
+        guard let previous = selected else { return }
         selected = nil
-        let previous = capture
-        if previous != nil { appliedConfiguration = nil }
-        capture = nil
-        stopScan()
-        camera?.cancelPendingStart(completion: {})
-        previous?.complete(MlKitPluginError.cameraSessionDisposed)
-        completion()
+        if previous.isPending { appliedConfiguration = nil }
+        recognition.stop(camera: camera)
+        camera?.cancelPendingStart()
+        previous.complete(MlKitPluginError.cameraSessionDisposed)
     }
 
     /// Stops capture while retaining the most recent texture frame.
     func pauseCamera(completion: @escaping () -> Void) {
         appliedConfiguration = nil
-        releaseCapture(completion: {})
+        releaseCapture()
         guard let camera = camera else {
             completion()
             return
@@ -189,7 +186,7 @@ final class Scanner {
         try control {
             try $0.setFlash(enabled)
         }
-        appliedConfiguration?.torchEnabled = enabled
+        appliedConfiguration?.apply(torchEnabled: enabled)
     }
 
     /// Applies an absolute zoom factor to the selected camera.
@@ -197,44 +194,46 @@ final class Scanner {
         try control {
             try $0.setZoomRatio(value)
         }
-        appliedConfiguration?.zoomRatio = value
+        appliedConfiguration?.apply(zoomRatio: value)
     }
 
     /// Updates the normalized area used for focus and recognition.
     func setCropArea(cropRect: CropRect) throws {
         if appliedConfiguration?.cropRect != cropRect { focusNeedsReset = true }
         camera?.setCropArea(cropRect)
-        if recognitionCropRect != nil { recognitionCropRect = cropRect }
-        analyzer?.updateCropRect(cropRect: cropRect)
-        appliedConfiguration?.cropRect = cropRect
+        recognition.updateCrop(cropRect)
+        appliedConfiguration?.apply(cropRect: cropRect)
     }
 
-    /// Changes the cooldown after successful barcode recognition.
+    /// Sets the recognition cooldown in milliseconds after a successful scan.
     func updateScanPeriod(delay: Int) throws {
-        analyzer?.setDelay(delay: delay)
+        recognition.updateDelay(delay)
     }
 
-    /// Enables barcode delivery with the requested recognition cooldown.
+    /// Starts barcode delivery with a cooldown of `delay` milliseconds after each success.
     func startScan(delay: Int) throws {
-        beginScan(delay: delay)
+        guard let consumer = selected, let camera = camera else { return }
+        recognition.start(camera: camera, delay: delay) { [weak self, weak consumer] barcode in
+            guard let self = self, let consumer = consumer, self.selected === consumer, !self.isReleased else { return }
+            self.onScanResult(consumer.viewId, barcode)
+        }
     }
 
     /// Cancels the current barcode subscription and suppresses queued deliveries.
     func cancelScan() throws {
-        stopScan()
+        recognition.stop(camera: camera)
     }
 
     /// Releases camera and recognition resources, notifying all waiting callers.
     func disposeResources(completion: @escaping () -> Void) {
-        releaseCapture(completion: {})
+        releaseCapture()
         if let disposal = disposal {
-            disposal.callbacks.append(completion)
+            disposal.onComplete(completion)
             return
         }
         let previous = camera
         camera = nil
-        analyzer = nil
-        recognitionCropRect = nil
+        recognition.reset()
         appliedConfiguration = nil
         appliedGeometry = nil
         guard let previous = previous else {
@@ -254,10 +253,10 @@ final class Scanner {
         disposeResources(completion: {})
     }
 
-    /// Prepares the camera for the requested capture.
+    /// Acquires an initialized camera for the current request, waiting for any previous disposal to finish.
     private func prepareCamera(_ request: Capture) {
         if let disposal = disposal {
-            disposal.callbacks.append { [weak self, weak request] in
+            disposal.onComplete { [weak self, weak request] in
                 guard let self = self, let request = request, self.isCurrent(request) else { return }
                 self.prepareCamera(request)
             }
@@ -293,14 +292,12 @@ final class Scanner {
     private func dispose(_ camera: CameraPreviewing, completion: @escaping () -> Void) {
         let operation = HardwareDisposal()
         disposal = operation
-        operation.callbacks.append(completion)
+        operation.onComplete(completion)
         onPreviewChanged(nil)
         camera.dispose { [weak self] in
             guard let self = self else { return }
             if self.disposal === operation { self.disposal = nil }
-            let callbacks = operation.callbacks
-            operation.callbacks.removeAll()
-            callbacks.forEach { $0() }
+            operation.finish()
         }
     }
 
@@ -312,28 +309,27 @@ final class Scanner {
                 self.appliedConfiguration = nil
                 let failure: Error
                 if let cameraError = error as? CameraError {
-                    failure = cameraError.contextualize(viewId: request.consumer.viewId)
+                    failure = cameraError.contextualize(viewId: request.viewId)
                 } else { failure = error }
                 self.finish(request, error: failure)
                 return
             }
             self.appliedConfiguration = request.configuration
-            self.appliedGeometry = request.consumer.size
+            self.appliedGeometry = request.size
             self.focusNeedsReset = false
-            self.recognitionCropRect = request.configuration.cropRect
-            self.analyzer?.updateCropRect(cropRect: request.configuration.cropRect)
+            self.recognition.prepare(request.configuration.cropRect)
             camera.resumeCamera { [weak self, weak request, weak camera] error in
                 guard let self = self, let request = request, let camera = camera, self.isCurrent(request) else { return }
                 let failure = error.map { error -> Error in
                     if error is MlKitPluginError { return error }
                     if let cameraError = error as? CameraError {
-                        return cameraError.contextualize(viewId: request.consumer.viewId)
+                        return cameraError.contextualize(viewId: request.viewId)
                     }
-                    return CameraError(message: "Failed to start camera preview", viewId: request.consumer.viewId, underlyingError: error)
+                    return CameraError(message: "Failed to start camera preview", viewId: request.viewId, underlyingError: error)
                 }
                 if error != nil { self.appliedConfiguration = nil }
                 self.finish(request, error: failure)
-                if error == nil, self.selected === request.consumer { self.onTorchChanged(request.consumer.viewId, camera.isTorchActive) }
+                if error == nil, self.selected === request { self.onTorchChanged(request.viewId, camera.isTorchActive) }
             }
         }
         prepare(request, camera: camera, completion: prepared)
@@ -343,46 +339,20 @@ final class Scanner {
     private func prepare(_ request: Capture, camera: CameraPreviewing, completion: @escaping (Error?) -> Void) {
         guard let previous = appliedConfiguration, previous.camera == request.configuration.camera else {
             appliedConfiguration = nil
-            camera.prepare(request.configuration, geometry: request.consumer.size, completion: completion)
+            camera.prepare(request.configuration, geometry: request.size, completion: completion)
             return
         }
         let next = request.configuration
-        let geometryChanged = appliedGeometry != request.consumer.size
+        let geometryChanged = appliedGeometry != request.size
         appliedConfiguration = nil
         do {
-            if geometryChanged { camera.updateGeometry(request.consumer.size) }
+            if geometryChanged { camera.updateGeometry(request.size) }
             if previous.cropRect != next.cropRect { camera.setCropArea(next.cropRect) }
             if previous.zoomRatio != next.zoomRatio { try camera.setZoomRatio(next.zoomRatio) }
             if previous.torchEnabled != next.torchEnabled || camera.isTorchActive != next.torchEnabled { try camera.setFlash(next.torchEnabled) }
             if focusNeedsReset || geometryChanged || previous.cropRect != next.cropRect { camera.resetFocus() }
             completion(nil)
         } catch { completion(error) }
-    }
-
-    /// Stops recognition and cancels outstanding result delivery.
-    private func stopScan() {
-        analyzer?.unsubscribe()
-        camera?.recognitionHandler = nil
-    }
-
-    /// Installs recognition delivery bound to the current consumer identity.
-    private func beginScan(delay: Int) {
-        guard let consumer = selected, let camera = camera, let cropRect = recognitionCropRect else { return }
-        let analyzer: BarcodeAnalyzing
-        if let existing = self.analyzer {
-            analyzer = existing
-        } else {
-            // Keep ML Kit and Core Image initialization off the preview startup path.
-            analyzer = analyzerFactory()
-            analyzer.updateCropRect(cropRect: cropRect)
-            self.analyzer = analyzer
-        }
-        analyzer.setDelay(delay: delay)
-        let listener = analyzer.subscribe { [weak self, weak consumer] barcode in
-            guard let self = self, let consumer = consumer, self.selected === consumer, !self.isReleased else { return }
-            self.onScanResult(consumer.viewId, barcode)
-        }
-        camera.recognitionHandler = analyzer.input(for: listener)
     }
 
     /// Runs a selected-camera control with consistent error context.
@@ -394,17 +364,14 @@ final class Scanner {
         catch { appliedConfiguration = nil; throw CameraError(message: "Camera operation failed", viewId: selected?.viewId, underlyingError: error) }
     }
 
-    /// Checks that a capture still belongs to the selected live consumer.
+    /// Whether this request still owns the camera and awaits a startup result.
     private func isCurrent(_ request: Capture) -> Bool {
-        !isReleased && capture === request && selected === request.consumer
+        !isReleased && selected === request && request.isPending
     }
 
-    /// Completes the current capture without admitting a second response during callback reentry.
+    /// Reports the current capture's startup result at most once.
     private func finish(_ request: Capture, error: Error?) {
-        guard capture === request else {
-            return
-        }
-        capture = nil
+        guard selected === request else { return }
         request.complete(error)
     }
 
@@ -414,25 +381,81 @@ final class Scanner {
     }
 }
 
-/// Current camera consumer and its preview geometry.
-private final class ScannerConsumer {
-    /// Logical identity of this camera consumer.
-    let viewId: Int64
-    /// Latest positive preview viewport dimensions for this consumer.
-    var size = CGSize(width: 1, height: 1)
+/// Maintains a lazy recognizer across camera handoffs, independent of the current owner.
+private final class BarcodeRecognition {
+    /// Factory for the recognition backend allocated on the first scan after setup or reset.
+    private let factory: () -> BarcodeAnalyzing
+    /// Reusable backend shared by successive subscriptions until reset.
+    private var analyzer: BarcodeAnalyzing?
+    /// Normalized recognition area, or nil until camera preparation succeeds.
+    private var crop: CropRect?
 
-    init(_ viewId: Int64) {
-        self.viewId = viewId
+    init(factory: @escaping () -> BarcodeAnalyzing) {
+        self.factory = factory
+    }
+
+    /// Sets the initial recognition area for a prepared camera, including before the first scan.
+    func prepare(_ crop: CropRect) {
+        self.crop = crop
+        analyzer?.updateCropRect(cropRect: crop)
+    }
+
+    /// Changes the region for subsequent frames only if a camera has been prepared.
+    func updateCrop(_ crop: CropRect) {
+        if self.crop != nil { prepare(crop) }
+    }
+
+    /// Sets the cooldown in milliseconds after a successful recognition on the existing backend.
+    func updateDelay(_ delay: Int) {
+        analyzer?.setDelay(delay: delay)
+    }
+
+    /// Attaches a new result subscription to the prepared camera, replacing any previous subscription.
+    func start(camera: CameraPreviewing, delay: Int, onResult: @escaping (ScannerBarcode) -> Void) {
+        guard let crop = crop else { return }
+        let backend = analyzer ?? factory()
+        if analyzer == nil {
+            backend.updateCropRect(cropRect: crop)
+            analyzer = backend
+        }
+        backend.setDelay(delay: delay)
+        let listener = backend.subscribe(onResult)
+        camera.recognitionHandler = backend.input(for: listener)
+    }
+
+    /// Cancels result delivery and detaches frame input while keeping the analyzer available for reuse.
+    func stop(camera: CameraPreviewing?) {
+        analyzer?.unsubscribe()
+        camera?.recognitionHandler = nil
+    }
+
+    /// Discards the backend and crop after scanning stops. A new camera must be prepared before scanning resumes.
+    func reset() {
+        analyzer = nil
+        crop = nil
     }
 }
 
 /// Coalesces work waiting for one shared camera disposal.
 private final class HardwareDisposal {
-    /// Main-thread callbacks drained after native camera disposal finishes.
-    var callbacks: [() -> Void] = []
+    /// Callbacks awaiting native camera disposal on the main thread.
+    private var callbacks: [() -> Void] = []
+
+    /// Registers work that must wait for the current camera to finish releasing its resources.
+    func onComplete(_ callback: @escaping () -> Void) {
+        callbacks.append(callback)
+    }
+
+    /// Runs the waiting callbacks once in registration order on the main thread.
+    func finish() {
+        let pending = callbacks
+        callbacks.removeAll()
+        pending.forEach { $0() }
+    }
 }
+
 extension Scanner: CameraPreviewDelegate {
-    /// Rejects late publications from a released or replaced camera.
+    /// Forwards preview changes only from the currently owned camera.
     func onPreviewChanged(_ camera: CameraPreviewing, description: CameraPreviewDescription?) {
         guard self.camera === camera, !isReleased else { return }
         onPreviewChanged(description)
@@ -441,13 +464,13 @@ extension Scanner: CameraPreviewDelegate {
     /// Updates the shared camera torch state and notifies its ready owner.
     func onTorchChanged(_ camera: CameraPreviewing, enabled: Bool) {
         guard self.camera === camera, !isReleased else { return }
-        appliedConfiguration?.torchEnabled = enabled
-        guard capture == nil, let consumer = selected else { return }
+        appliedConfiguration?.apply(torchEnabled: enabled)
+        guard let consumer = selected, !consumer.isPending else { return }
         onTorchChanged(consumer.viewId, enabled)
     }
 
     /// Whether an active owner is ready for focus control.
     func canApplyFocus() -> Bool {
-        selected != nil && capture == nil && !isReleased
+        selected?.isPending == false && !isReleased
     }
 }

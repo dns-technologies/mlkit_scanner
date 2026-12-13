@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/models/ios_camera.dart';
 import 'package:mlkit_scanner/models/ios_camera_position.dart';
@@ -36,6 +37,27 @@ class ScannerConfiguration {
   /// Physical iOS camera selection; null uses the platform default.
   final IosCamera? iosCamera;
 
+  /// Whether recognition is requested and the camera is unpaused.
+  bool get recognitionEnabled => scanEnabled && !cameraPaused;
+
+  /// Recognition and focus area, defaulting to the entire visible preview.
+  CropRect get effectiveCropRect => cropRect ?? const CropRect();
+
+  /// Checks value ranges and platform support. Throws for invalid values or unsupported camera selection.
+  void validate(TargetPlatform platform) {
+    RangeError.checkValueInInterval(scanDelay, 0, 0x7fffffff, 'scanDelay');
+    if (!zoomRatio.isFinite || zoomRatio <= 0) {
+      throw ArgumentError.value(zoomRatio, 'zoomRatio');
+    }
+    final crop = cropRect;
+    if (crop != null && !crop.isValid) {
+      throw ArgumentError.value(crop, 'cropRect');
+    }
+    if (iosCamera != null && platform != TargetPlatform.iOS) {
+      throw UnsupportedError('Camera selection is only supported on iOS');
+    }
+  }
+
   /// Compares retained values, treating an omitted crop as the full preview.
   bool hasSameSettings(ScannerConfiguration other) =>
       cameraPaused == other.cameraPaused &&
@@ -46,21 +68,24 @@ class ScannerConfiguration {
 
   /// Compares controls that can change together without camera activation.
   bool hasSameCameraSettings(ScannerConfiguration other) =>
-      zoomRatio == other.zoomRatio && torchEnabled == other.torchEnabled && hasSameCrop(other);
+      _sameNumber(zoomRatio, other.zoomRatio) && torchEnabled == other.torchEnabled && hasSameCrop(other);
 
-  /// Compares physical camera selections without depending on object identity.
+  /// Whether both configurations select the same camera type and position.
   bool hasSameCamera(ScannerConfiguration other) =>
       iosCamera?.position == other.iosCamera?.position && iosCamera?.type == other.iosCamera?.type;
 
   /// Compares recognition areas, treating an omitted crop as the full preview.
   bool hasSameCrop(ScannerConfiguration other) {
-    final crop = cropRect ?? const CropRect();
-    final otherCrop = other.cropRect ?? const CropRect();
-    return crop.scaleWidth == otherCrop.scaleWidth &&
-        crop.scaleHeight == otherCrop.scaleHeight &&
-        crop.offsetX == otherCrop.offsetX &&
-        crop.offsetY == otherCrop.offsetY;
+    final crop = effectiveCropRect;
+    final otherCrop = other.effectiveCropRect;
+    return _sameNumber(crop.scaleWidth, otherCrop.scaleWidth) &&
+        _sameNumber(crop.scaleHeight, otherCrop.scaleHeight) &&
+        _sameNumber(crop.offsetX, otherCrop.offsetX) &&
+        _sameNumber(crop.offsetY, otherCrop.offsetY);
   }
+
+  /// Compares numeric settings, treating repeated NaN inputs as the same invalid value.
+  static bool _sameNumber(double a, double b) => a == b || (a.isNaN && b.isNaN);
 
   /// Copies settings, retaining existing values for omitted or null arguments.
   ScannerConfiguration copyWith({

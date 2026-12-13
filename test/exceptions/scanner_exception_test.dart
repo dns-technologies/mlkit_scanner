@@ -2,7 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
 
-void main() {
+void main() => group('$ScannerException', () {
   final categories = <String, Type>{
     '1': CameraInitializationException,
     '2': CameraPermissionException,
@@ -65,4 +65,4 @@ void main() {
     expect(result.stacktrace, 'channel trace');
     expect(result.toString(), 'CameraException(code: 9, message: Camera closed)');
   });
-}
+});

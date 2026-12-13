@@ -19,6 +19,7 @@ class RuntimeHarness {
       calls.add(call);
       final arguments = call.arguments;
       if (arguments is Map) {
+        if (call.method == 'subscribePreview') previewId = arguments['subscriptionId'] as String;
         if (call.method == 'capture') leases[arguments['viewId'] as int] = arguments['captureId'] as String;
         if (call.method == 'capture' || call.method == 'startScan') {
           final subscription = arguments['subscriptionId'] as String?;
@@ -29,7 +30,7 @@ class RuntimeHarness {
       if (response != null) return response;
       switch (call.method) {
         case 'subscribePreview':
-          return {'subscriptionId': 'preview', 'description': null};
+          return {'description': null};
         default:
           return null;
       }
@@ -48,6 +49,8 @@ class RuntimeHarness {
 
   Future<Object?> Function(MethodCall)? handler;
 
+  late String previewId;
+
   final leases = <int, String>{};
 
   final scans = <String, String>{};
@@ -62,34 +65,18 @@ class RuntimeHarness {
 
   Iterable<String> get methods => calls.map((call) => call.method);
 
-  BarcodeScannerController controller(
-    int viewId, {
-    bool scanning = false,
-    ValueChanged<Barcode>? onScan,
-    ValueChanged<bool>? onTorchChanged,
-  }) {
-    final controller = BarcodeScannerController(
-      viewId: viewId,
-      configuration: ScannerConfiguration(scanEnabled: scanning),
-      onScan: onScan,
-      onTorchChanged: onTorchChanged,
-      runtime: runtime,
-    );
+  BarcodeScannerController controller({bool scanning = false, ValueChanged<Barcode>? onScan, ValueChanged<bool>? onTorchChanged}) {
+    final controller = BarcodeScannerController(onScan: onScan, onTorchChanged: onTorchChanged);
     controllers.add(controller);
-    controller.initialize();
+    controller.applyConfiguration(ScannerConfiguration(scanEnabled: scanning));
+    controller.initialize(runtime: runtime);
     return controller;
   }
 
   /// Simulates the visible widget requesting capture after the controller resumes.
   Future<void> resumeVisible(BarcodeScannerController controller) async {
     await controller.configure(cameraPaused: false);
-    if (!runtime.isCurrent(controller)) {
-      unawaited(
-        runtime.capture(controller).catchError((Object error, StackTrace stack) {
-          errors.add(FlutterErrorDetails(exception: error, stack: stack));
-        }),
-      );
-    }
+    if (!controller.isCurrent) unawaited(controller.capture());
   }
 
   Future<void> event(int viewId, String value, {String? captureId, String? subscriptionId}) async {

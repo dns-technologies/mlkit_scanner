@@ -4,8 +4,6 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.Lifecycle
-import com.dns_technologies.mlkit_scanner.commands.*
-import com.dns_technologies.mlkit_scanner.commands.base.BaseScannerCommand
 import com.dns_technologies.mlkit_scanner.permissions.PermissionGateway
 import com.dns_technologies.mlkit_scanner.scanner.*
 import com.dns_technologies.mlkit_scanner.scanner.components.analyzer.mlkit.MlkitImageBarcodeAnalyzer
@@ -13,6 +11,7 @@ import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPrevie
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewState
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.x.XCamera
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
+import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
 import com.dns_technologies.mlkit_scanner.utils.*
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
@@ -23,8 +22,6 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.Result
 import io.flutter.plugin.common.PluginRegistry
 import io.flutter.view.TextureRegistry
-import java.util.UUID
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -40,20 +37,20 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
     private var scanner: Scanner? = null
     /** Scanner retained until its owned resources finish asynchronous disposal. */
     private var disposingScanner: Scanner? = null
-    /** Preview subscription identifiers independent of capture ownership. */
-    private val previewSubscriptions = mutableSetOf<String>()
+    /** Subscription ID for the shared native preview stream, or null when no listener is registered. */
+    private var previewId: String? = null
     /** Latest texture description returned to new preview subscriptions. */
     private var preview: CameraPreviewDescription? = null
-    /** Exclusive capture lease whose identity rejects stale commands and results. */
+    /** Exclusive owner of camera controls and recognition results for the current capture. */
     private var selected: CaptureLease? = null
     /** Permission requests that survive Activity configuration changes. */
     private val permissions = PermissionGateway()
     /** Current Activity attachment that owns the permission listener. */
     private var activityBinding: ActivityPluginBinding? = null
-    /** Routes Android permission callbacks to the shared permission gateway. */
+    /** Listener for permission results from the attached Activity. */
     private val permissionListener =
         PluginRegistry.RequestPermissionsResultListener(permissions::onPermissionResult)
-    /** Actual Activity lifecycle supplied by Flutter's lifecycle adapter. */
+    /** Lifecycle of the Activity hosting the current Flutter engine. */
     private val ActivityPluginBinding.activityLifecycle: Lifecycle
         get() = FlutterLifecycleAdapter.getActivityLifecycle(this)
 
@@ -76,7 +73,7 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
             failures.attempt { detach(true) }
             failures.throwIfFailed()
         } finally {
-            previewSubscriptions.clear()
+            previewId = null
             channel?.setMethodCallHandler(null)
             channel = null
             context = null
@@ -118,18 +115,18 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         if (channel == null) {
-            BaseScannerCommand.reportScannerError(result, PluginError.CameraSessionDisposed)
+            result.fail(PluginError.CameraSessionDisposed)
             return
         }
         try {
             when (call.method) {
                 "subscribePreview" -> {
-                    val subscriptionId = UUID.randomUUID().toString()
-                    previewSubscriptions += subscriptionId
-                    result.success(mapOf("subscriptionId" to subscriptionId, "description" to preview?.toMap()))
+                    previewId = (call.arguments.requireMap()["subscriptionId"] as? String)
+                        ?.takeIf { it.isNotEmpty() } ?: throw PluginError.InvalidArguments
+                    result.success(mapOf("description" to preview?.toMap()))
                 }
                 "unsubscribePreview" -> {
-                    previewSubscriptions.remove(call.arguments.requireMap()["subscriptionId"] as? String)
+                    if (previewId == call.arguments.requireMap()["subscriptionId"]) previewId = null
                     result.success(null)
                 }
                 "capture" -> capture(call.arguments.requireMap(), result)
@@ -141,106 +138,109 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
                 else -> executeScoped(call, result)
             }
         } catch (error: Exception) {
-            BaseScannerCommand.reportScannerError(result, error)
+            result.fail(error)
         }
     }
 
-    /** Validates capture ownership before running controls with an at-most-once reply. */
-    private fun executeScoped(call: MethodCall, result: Result) {
+    /** Runs a command for the current capture and rejects requests from former owners. */
+    private fun executeScoped(call: MethodCall, reply: Result) {
         val values = call.arguments.requireMap()
         val lease =
-            selected?.takeIf { !it.closed && it.id == values["captureId"] }
+            selected?.takeIf { it.id == values["captureId"] }
                 ?: throw PluginError.CameraSessionDisposed
-        val reply = lease.reply(result)
         val current = {
-            if (selected !== lease || lease.closed) throw PluginError.CameraSessionDisposed
+            if (selected !== lease) throw PluginError.CameraSessionDisposed
             scanner ?: throw PluginError.CameraIsNotInitialized
         }
-        try {
-            when (call.method) {
-                "pauseCameraMethod" -> {
-                    scanner?.pauseCamera()
-                    reply.success(null)
-                    closeSelected()
-                }
-                "updatePreviewGeometry" -> {
-                    lease.consumer.updateGeometry(values.requireSize())
-                    current().updateGeometry()
-                    reply.success(null)
-                }
-                "focus" -> {
-                    val locked = values.requireBoolean("locked")
-                    current().focusCropCenter(if (locked) 0 else 3000)
-                    reply.success(null)
-                }
-                "startScan" -> {
-                    val id = values["subscriptionId"] as? String ?: throw PluginError.InvalidArguments
-                    val delay = values.requireInt("delay")
-                    if (delay < 0) throw PluginError.InvalidArguments
-                    if (!lease.configured && !lease.configurationInProgress)
-                        throw PluginError.CameraIsNotInitialized
-                    // Flutter can subscribe while camera controls are pending. Start analysis after they are confirmed.
-                    val subscription = lease.startScan(id, delay)
-                    scanner?.pauseScan()
-                    if (lease.configured) startScan(current(), subscription)
-                    reply.success(null)
-                }
-                "cancelScan" -> {
-                    lease.scanLease?.close()
-                    lease.scanLease = null
-                    if (!lease.configured && lease.configurationInProgress) {
-                        scanner?.pauseScan()
-                        reply.success(true)
-                    } else CancelScanCommand(current).execute(call, reply)
-                }
-                "setZoomRatio" ->
-                    SetZoomRatioCommand(current, lease.scope).execute(call, reply)
-                "updateCameraSettings" ->
-                    UpdateCameraSettingsCommand(current, lease.scope).execute(call, reply)
-                "toggleFlash" ->
-                    ToggleFlashCommand(current, lease.scope).execute(call, reply)
-                "setScanDelay" ->
-                    if (!lease.configured && lease.configurationInProgress) {
-                        val delay = values.requireInt("delay")
-                        lease.scanLease?.periodMs = delay
-                        reply.success(true)
-                    } else SetScanDelayCommand(current).execute(call, reply)
-                "setCropAreaMethod" ->
-                    SetCropAreaCommand(current).execute(call, reply)
-                else -> reply.notImplemented()
+        when (call.method) {
+            "pauseCameraMethod" -> {
+                scanner?.pauseCamera()
+                closeSelected()
+                reply.success(null)
             }
-        } catch (error: Exception) {
-            BaseScannerCommand.reportScannerError(reply, error)
+            "updatePreviewGeometry" -> {
+                lease.consumer.updateGeometry(values.requireSize())
+                current().updateGeometry()
+                reply.success(null)
+            }
+            "focus" -> {
+                val locked = values.requireBoolean("locked")
+                current().focusCropCenter(if (locked) 0 else 3000)
+                reply.success(null)
+            }
+            "startScan" -> {
+                val id = values["subscriptionId"] as? String ?: throw PluginError.InvalidArguments
+                val delay = values.requireInt("delay")
+                if (delay < 0) throw PluginError.InvalidArguments
+                if (!lease.configured && !lease.configuring)
+                    throw PluginError.CameraIsNotInitialized
+                // Flutter can subscribe while camera controls are pending. Start analysis after they are confirmed.
+                lease.startScan(id, delay)
+                scanner?.pauseScan()
+                if (lease.configured) lease.activateScan(current()::startScan)
+                reply.success(null)
+            }
+            "cancelScan" -> {
+                lease.cancelScan()
+                if (lease.configuring) scanner?.pauseScan() else current().pauseScan()
+                reply.success(true)
+            }
+            "setScanDelay" -> {
+                val delay = values.requireInt("delay")
+                if (lease.configuring) lease.updatePendingPeriod(delay) else current().setScanPeriod(delay)
+                reply.success(true)
+            }
+            "setCropAreaMethod" -> {
+                val crop = RecognizeVisorCropRect.fromMap(values.requireMap("cropRect"))
+                current().setCropArea(crop)
+                reply.success(true)
+            }
+            "setZoomRatio" -> lease.launchControl(reply) {
+                val zoom = values.requireFiniteFloat("value")
+                current().setZoomRatio(zoom)
+            }
+            "toggleFlash" -> lease.launchControl(reply) {
+                val enabled = values.requireBoolean("value")
+                current().setTorch(enabled)
+            }
+            "updateCameraSettings" -> lease.launchControl(reply) {
+                applyCameraSettings(values, current)
+            }
+            else -> reply.notImplemented()
         }
     }
 
     /**
-     * Completes disposal after the camera has released all preview resources.
+     * Applies a batch of camera controls. Invalid arguments leave all controls unchanged.
+     * A change of owner cancels any remaining controls.
      */
+    private suspend fun applyCameraSettings(values: Map<*, *>, current: () -> Scanner) {
+        val zoom = if ("zoomRatio" in values) values.requireFiniteFloat("zoomRatio") else null
+        val torch = if ("torchEnabled" in values) values.requireBoolean("torchEnabled") else null
+        val crop = if ("cropRect" in values) RecognizeVisorCropRect.fromMap(values.requireMap("cropRect")) else null
+
+        if (crop != null) current().setCropArea(crop)
+        if (zoom != null) current().setZoomRatio(zoom)
+        if (torch != null) current().setTorch(torch)
+    }
+
+    /** Releases scanner resources and replies once all preview surfaces have been returned. */
     private fun disposeScanner(result: Result) {
         val device = scanner ?: disposingScanner
         val cleanupError = runCatching { disposeResources() }.exceptionOrNull()
-        if (device == null) {
-            if (cleanupError == null) result.success(null)
-            else
-                BaseScannerCommand.reportScannerError(
-                    result,
-                    cleanupError as? Exception ?: RuntimeException(cleanupError),
-                )
-        } else
-            device.disposal.invokeOnCompletion { error ->
-                val complete = Runnable {
-                    val failure = cleanupError ?: error
-                    if (failure == null) result.success(null)
-                    else
-                        BaseScannerCommand.reportScannerError(
-                            result,
-                            failure as? Exception ?: RuntimeException(failure),
-                        )
-                }
-                if (Looper.myLooper() == Looper.getMainLooper()) complete.run()
-                else mainHandler.post(complete)
-            }
+
+        /** Reports cleanup failures only after all outstanding surfaces have returned. */
+        fun finish(error: Throwable?) {
+            val failure = cleanupError ?: error
+            if (failure == null) result.success(null)
+            else result.fail(failure)
+        }
+
+        if (device == null) return finish(null)
+        device.disposal.invokeOnCompletion { error ->
+            if (Looper.myLooper() == Looper.getMainLooper()) finish(error)
+            else mainHandler.post { finish(error) }
+        }
     }
 
     /** Acquires camera ownership with a complete camera and recognition snapshot. */
@@ -262,47 +262,35 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         }
         if (lease.consumer.viewId != viewId) throw PluginError.InvalidArguments
         lease.consumer.updateGeometry(geometry)
-        lease.scanLease?.close()
-        lease.scanLease = null
+        lease.cancelScan()
         if (lease.configured) scanner?.pauseScan()
         (scanId as? String)?.let { lease.startScan(it, delay) }
-        val reply = lease.reply(result)
-        lease.launchCapture(reply) {
-            try {
-                if (!permissions.requestCameraPermission())
-                    throw PluginError.AuthorizationCameraError
-                currentCoroutineContext().ensureActive()
-                if (selected !== lease) throw PluginError.CameraSessionDisposed
-                disposingScanner?.disposal?.await()
-                currentCoroutineContext().ensureActive()
-                if (selected !== lease) throw PluginError.CameraSessionDisposed
-                val lifecycle =
-                    activityBinding?.activityLifecycle ?: throw PluginError.CameraSessionDisposed
-                val device =
-                    scanner
-                        ?: createScanner().also {
-                            scanner = it
-                            it.attachActivity(lifecycle)
-                        }
-                device.select(lease.consumer)
-                device.capture(configuration)
-                currentCoroutineContext().ensureActive()
-                if (selected !== lease) throw PluginError.CameraSessionDisposed
-                lease.markConfigured()
-                lease.scanLease?.let { startScan(device, it) }
-                reply.success(null)
-            } catch (error: Exception) {
-                BaseScannerCommand.reportScannerError(
-                    reply,
-                    if (error is CancellationException) PluginError.CameraSessionDisposed else error,
-                )
-            }
+        lease.launchCapture(result) {
+            if (!permissions.requestCameraPermission())
+                throw PluginError.AuthorizationCameraError
+            ensureSelected(lease)
+            disposingScanner?.disposal?.await()
+            ensureSelected(lease)
+            val lifecycle =
+                activityBinding?.activityLifecycle ?: throw PluginError.CameraSessionDisposed
+            val device =
+                scanner
+                    ?: createScanner().also {
+                        scanner = it
+                        it.attachActivity(lifecycle)
+                    }
+            device.select(lease.consumer)
+            device.capture(configuration)
+            ensureSelected(lease)
+            lease.markConfigured()
+            lease.activateScan(device::startScan)
         }
     }
 
-    private fun startScan(device: Scanner, subscription: ScanLease) {
-        device.startScan(subscription.periodMs)
-        subscription.enabled = true
+    /** Rejects both a replaced owner and superseded setup work under the same ID. */
+    private suspend fun ensureSelected(lease: CaptureLease) {
+        currentCoroutineContext().ensureActive()
+        if (selected !== lease) throw PluginError.CameraSessionDisposed
     }
 
     /** Releases camera ownership and cancels outstanding capture work. */
@@ -315,7 +303,7 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         failures.throwIfFailed()
     }
 
-    /** Attempts independent scanner cleanup steps and reports the first failure. */
+    /** Releases the current capture and scanner resources, reporting the first cleanup failure. */
     private fun disposeResources() {
         val failures = ExceptionCollector()
         failures.attempt(::closeSelected)
@@ -347,7 +335,7 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         },
     )
 
-    /** Keeps concurrent disposal and replacement capture waiting on the same scanner. */
+    /** Tracks an unfinished camera disposal so subsequent callers can await its completion. */
     private fun trackDisposal(device: Scanner) {
         disposingScanner = device
         device.disposal.invokeOnCompletion {
@@ -359,20 +347,14 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         }
     }
 
-    /** Stores the latest texture state and delivers it to live preview subscribers. */
+    /** Publishes the current texture metadata and keeps a snapshot for new subscriptions. */
     private fun publishPreview(description: CameraPreviewDescription?) {
         preview = description
-        val payload = description?.toMap()
-        for (subscriptionId in previewSubscriptions.toList()) {
-            if (subscriptionId in previewSubscriptions)
-                channel?.invokeMethod(
-                    "onPreviewState",
-                    mapOf("subscriptionId" to subscriptionId, "description" to payload),
-                )
-        }
+        val id = previewId ?: return
+        channel?.invokeMethod("onPreviewState", mapOf("subscriptionId" to id, "description" to description?.toMap()))
     }
 
-    /** Encodes preview metadata only where it crosses the platform channel. */
+    /** Encodes texture geometry and frame availability for the platform channel. */
     private fun CameraPreviewDescription.toMap(): Map<String, Any> = mapOf(
         "textureId" to textureId,
         "width" to width,
@@ -392,14 +374,14 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
 
     /** Delivers a barcode only to the active capture's enabled scan subscription. */
     private fun emitResult(viewId: Int, barcode: Barcode) {
-        val lease = selected?.takeIf { it.consumer.viewId == viewId && !it.closed } ?: return
-        val subscription = lease.scanLease?.takeIf { it.enabled && !it.closed } ?: return
+        val lease = selected?.takeIf { it.consumer.viewId == viewId } ?: return
+        val subscriptionId = lease.activeSubscriptionId ?: return
         channel?.invokeMethod(
             "onScanResult",
             mapOf(
                 "viewId" to viewId,
                 "captureId" to lease.id,
-                "subscriptionId" to subscription.id,
+                "subscriptionId" to subscriptionId,
                 "barcode" to barcode.toMap(),
             ),
         )

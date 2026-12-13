@@ -2,8 +2,8 @@ import CoreVideo
 
 /// Receives preview frames and owns their presentation resources.
 protocol CameraPreviewOutput: AnyObject {
-    /// Reports current output metadata, or nil when output is withdrawn.
-    var publish: (CameraPreviewDescription?) -> Void { get set }
+    /// Replaces the listener for preview metadata changes. The listener receives nil when the output is withdrawn.
+    func setPreviewListener(_ listener: @escaping (CameraPreviewDescription?) -> Void)
 
     /// Presents the latest frame on the main thread.
     func present(_ buffer: CVPixelBuffer)

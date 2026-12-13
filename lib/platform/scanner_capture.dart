@@ -1,257 +1,219 @@
 import 'dart:async';
 import 'dart:ui';
 
-import '../models/crop_rect.dart';
+import '../models/barcode.dart';
 import 'ml_kit_channel.dart';
 import 'scanner_configuration.dart';
 import 'scanner_consumer.dart';
-import 'scanner_lease.dart';
 
-/// Exclusive camera ownership with updates to camera and recognition settings.
+/// Exclusive camera session that applies the latest requested settings and filters events by ownership.
 class ScannerCaptureSession {
-  ScannerCaptureSession({
-    required this.channel,
-    required this.consumer,
-    required this.isSelected,
-    required this.onError,
-    required Size geometry,
-  }) : _geometry = geometry,
-       _desired = consumer.configuration;
+  ScannerCaptureSession({required this.channel, required this.consumer});
 
-  /// Transport used by this lease; never owns video buffers.
+  /// Native transport for the selected capture.
   final MlKitChannel channel;
 
   /// Consumer whose retained settings drive this capture.
   final ScannerConsumer consumer;
 
-  /// Checks whether this session is still selected for camera ownership.
-  final bool Function() isSelected;
-
-  /// Reports failed background updates while this session is still selected.
-  final void Function(Object, StackTrace) onError;
-
-  /// Unblocks startup callers as soon as ownership is revoked.
+  /// Cancellation signal for callers waiting for this session to start.
   final _closed = Completer<void>();
 
-  /// Native camera ownership lease.
-  ///
-  /// Null until the first capture request is sent.
-  ScannerLease? _captureLease;
+  /// Native capture ID, absent until this session first requests the camera.
+  String? _captureId;
 
-  /// Lease for the current recognition result stream.
-  ///
-  /// Null before the first scan; closed when recognition is disabled.
-  ScannerLease? _scanLease;
+  /// ID of the recognition subscription allowed to deliver results, including during startup.
+  String? _subscriptionId;
 
-  /// Last acknowledged settings; scan delay matters only while recognition runs.
-  /// Null means a full reapplication is needed.
-  ScannerConfiguration? _applied;
+  /// Last acknowledged camera settings, independent of recognition updates.
+  ScannerConfiguration? _appliedCamera;
 
-  /// Latest consumer intent, which can change during an awaited command.
-  ScannerConfiguration _desired;
+  /// Acknowledged recognition cooldown in milliseconds, or null when no native scan needs stopping.
+  int? _scanDelay;
 
-  /// Latest viewport dimensions used for recognition and focus mapping.
-  Size _geometry;
-
-  /// Geometry acknowledged by the native capture.
+  /// Last viewport size acknowledged by the native camera.
   Size? _appliedGeometry;
 
-  /// Allows point updates only after the initial native activation.
-  bool _initialized = false;
-
-  /// Shared completion of the currently running reconciliation loop.
+  /// Completion shared by settings and focus requests currently being applied.
   Future<void>? _draining;
 
-  /// Whether requested settings still need to be applied.
+  /// Whether a change arrived since the last check of the requested settings.
   bool _reconcileRequested = false;
 
-  /// Cached close operation so concurrent callers await the same cleanup.
-  Future<void>? _closing;
-
-  /// Latest unapplied focus gesture; newer gestures replace pending ones.
+  /// Focus mode requested by the latest pending gesture, or null when no gesture is waiting.
   bool? _pendingFocusLocked;
 
-  /// Whether this lease still admits commands and events.
-  bool get active => !_closed.isCompleted && isSelected() && !consumer.isDisposed;
+  /// Whether the session still admits commands and events.
+  bool get active => !_closed.isCompleted && !consumer.isDisposed;
 
-  /// Manual pause suspends recognition without changing its retained intent.
-  bool get _scanEnabled => _desired.scanEnabled && !_desired.cameraPaused;
+  /// Whether initial camera setup has completed and focus gestures can be applied.
+  bool get _ready => consumer.captureState.value == ScannerCaptureState.ready;
 
-  /// Rejects scan results from closed or replaced native subscriptions.
-  bool accepts(ScannerEvent event) =>
-      active && _scanEnabled && _captureLease?.accepts(event.captureId) == true && _scanLease?.accepts(event.subscriptionId) == true;
+  /// Delivers results only to the view and subscription that requested them.
+  void deliverScan(ScannerEvent<Barcode> event) {
+    if (_owns(event) && consumer.isScanning && _subscriptionId != null && event.subscriptionId == _subscriptionId) {
+      consumer.addScanResult(event.value);
+    }
+  }
 
-  /// Accepts torch changes only from this capture lease.
-  bool acceptsTorch(ScannerEvent event) => active && _captureLease?.accepts(event.captureId) == true;
+  /// Delivers torch changes for this capture even while recognition is paused.
+  void deliverTorch(ScannerEvent<bool> event) {
+    if (_owns(event)) consumer.addTorchState(event.value);
+  }
 
-  /// Waits for activation or immediate ownership cancellation, whichever wins.
+  /// Whether the event belongs to this active capture and its view.
+  bool _owns(ScannerEvent event) => active && event.viewId == consumer.id && _captureId != null && event.captureId == _captureId;
+
+  /// Starts the session after preparation. Revoking ownership ends the wait immediately.
   Future<void> start(Future<void> preparation) => Future.any([_start(preparation), _closed.future]);
 
-  /// Prepares camera ownership and applies the requested settings.
+  /// Applies initial settings once the camera is available to this session.
   Future<void> _start(Future<void> preparation) async {
-    try {
-      await preparation;
-      if (!active) return;
-      await _activate();
-      if (!active) return;
-      // Startup updates can arrive after a drain completes but before this
-      // continuation runs. Consume them before enabling regular reconciliation.
-      do {
-        await _reconcile();
-      } while (active && _reconcileRequested);
-      if (active) {
-        _initialized = true;
-        consumer.setCaptureState(ScannerCaptureState.ready);
-      }
-    } catch (error, stack) {
-      if (active) Error.throwWithStackTrace(error, stack);
-    }
+    await preparation;
+    if (active) await _drain();
   }
 
-  /// Coalesces pending settings and revokes disabled result delivery immediately.
-  void update(ScannerConfiguration desired, Size geometry) {
-    _desired = desired;
-    _geometry = geometry;
+  /// Schedules the latest settings for the active capture and immediately blocks results from disabled scans.
+  /// Changes during startup are included in the initial setup.
+  Future<void> update() {
+    if (!consumer.isScanning) _subscriptionId = null;
     _reconcileRequested = true;
-    if (!_scanEnabled) _scanLease?.close();
-    if (!active || !_initialized) return;
-    unawaited(_reconcile());
+    if (!_ready || !active) return Future.value();
+    // Schedule once so synchronous changes share the latest settings and one completion.
+    return _draining ??= Future<void>.microtask(_drain);
   }
 
-  /// Reconciles the latest focus gesture after outstanding camera settings.
+  /// Requests a focus mode after pending camera changes. Only the latest waiting gesture takes effect.
   Future<void> focus(bool locked) async {
-    if (!active || !_initialized) return;
+    if (!active || !_ready) return;
     _pendingFocusLocked = locked;
-    await _reconcile();
+    await update();
   }
 
-  /// Revokes admission once, optionally stopping hardware before closing the lease.
-  Future<void> close({bool pause = false}) => _closing ??= _close(pause);
-
-  /// Releases camera ownership and prevents further result delivery.
-  Future<void> _close(bool pause) async {
+  /// Revokes ownership immediately and releases the native capture, optionally stopping the camera.
+  /// Call once per session.
+  Future<void> close({bool pause = false}) async {
     _closed.complete();
-    _scanLease?.close();
-    _pendingFocusLocked = null;
-    final lease = _captureLease;
-    if (lease == null) return;
-    lease.close();
+    final id = _captureId;
+    if (id == null) return;
     try {
-      if (pause) await channel.stopCamera(captureId: lease.id);
+      if (pause) await channel.stopCamera(captureId: id);
     } finally {
-      await channel.release(lease.id);
+      await channel.release(id);
     }
   }
 
-  /// Applies the complete capture intent before admitting incremental updates.
-  Future<void> _activate() async {
-    final desired = _desired;
-    final geometry = _geometry;
-    final scanEnabled = _scanEnabled;
-    final lease = _captureLease ??= ScannerLease();
-    _scanLease?.close();
-    final scanLease = scanEnabled ? ScannerLease() : null;
-    _scanLease = scanLease;
-    await channel.capture(
-      viewId: consumer.viewId,
-      captureId: lease.id,
-      configuration: desired,
-      geometry: geometry,
-      subscriptionId: scanLease?.id,
-    );
-    if (!active) return;
-    _applied = desired.copyWith(scanEnabled: scanEnabled);
+  /// Activates the requested camera with its viewport, controls and recognition settings.
+  Future<void> _activate(ScannerConfiguration desired) async {
+    final geometry = consumer.geometry;
+    final id = _captureId ??= newScannerId();
+    final subscription = _subscriptionId = desired.recognitionEnabled ? newScannerId() : null;
+    await channel.capture(viewId: consumer.id, captureId: id, configuration: desired, geometry: geometry, subscriptionId: subscription);
+    _appliedCamera = desired;
     _appliedGeometry = geometry;
+    _scanDelay = subscription == null ? null : desired.scanDelay;
   }
 
-  /// Applies pending settings; concurrent requests share completion.
-  Future<void> _reconcile() {
-    _reconcileRequested = true;
-    final current = _draining;
-    if (current != null) return current;
-    final done = Completer<void>();
-    _draining = done.future;
-    unawaited(_drain(done));
-    return done.future;
-  }
-
-  /// Reports each failed operation once, even when updates and focus share it.
-  /// Initial failures complete the startup future; later failures invoke [onError].
-  Future<void> _drain(Completer<void> done) async {
+  /// Applies pending changes until the active capture matches the requested settings.
+  /// Startup errors fail the capture. Later errors are reported once per failed operation.
+  Future<void> _drain() async {
     try {
-      do {
+      while (active) {
+        _reconcileRequested = false;
         try {
-          await _applyChanges();
+          if (await _applyNextChange()) continue;
         } catch (error, stack) {
-          _applied = null;
-          if (!_initialized) rethrow;
-          if (active) onError(error, stack);
+          if (!active) return;
+          if (!_ready) rethrow;
+          await consumer.reportError(error, stack);
         }
-      } while (_reconcileRequested && active);
-      done.complete();
-    } catch (error, stack) {
-      done.completeError(error, stack);
+        if (!_reconcileRequested) break;
+      }
     } finally {
       _draining = null;
     }
+    // Publish readiness before yielding so no update can fall between startup and normal operation.
+    if (active && !_ready) {
+      consumer.setCaptureState(ScannerCaptureState.ready);
+    }
   }
 
-  /// Applies the latest camera and recognition settings to the active capture.
-  Future<void> _applyChanges() async {
-    while (active) {
+  /// Applies the next pending camera, recognition or focus change. Returns whether more work may remain.
+  Future<bool> _applyNextChange() async {
+    // Stop an existing subscription even if the camera rejected a control.
+    if (!consumer.isScanning && _scanDelay != null) {
+      _scanDelay = null;
+      await channel.cancelScan(captureId: _captureId!);
+      return true;
+    }
+
+    if (consumer.cameraPaused && _captureId != null) {
+      await consumer.retainPreview?.call();
+      if (!active) return false;
+      // The settings below already include changes made during the copy.
       _reconcileRequested = false;
-      // Stop recognition first, then finish copying paused pixels before any
-      // camera changes. Re-read ownership and intent after rasterization.
-      if (_desired.cameraPaused && _applied?.scanEnabled != true) {
-        await consumer.retainPreview?.call();
-        if (!active) return;
-        // The settings read below already include changes made during the copy.
-        _reconcileRequested = false;
-      }
-      final desired = _desired;
-      final applied = _applied;
-      final lease = _captureLease!.id;
-      final scanEnabled = _scanEnabled;
-      if (!scanEnabled && applied?.scanEnabled == true) {
-        // Pause stops recognition first; camera controls still use this lease.
-        await channel.cancelScan(captureId: lease);
-        if (active) _applied = applied!.copyWith(scanEnabled: false);
-      } else if (applied == null || !applied.hasSameCamera(desired)) {
-        await _activate();
-      } else if (_appliedGeometry != _geometry) {
-        final geometry = _geometry;
-        await channel.updatePreviewGeometry(lease, geometry);
-        if (active) _appliedGeometry = geometry;
-      } else if (!applied.hasSameCameraSettings(desired)) {
-        await channel.updateCameraSettings(
-          captureId: lease,
-          zoomRatio: applied.zoomRatio != desired.zoomRatio ? desired.zoomRatio : null,
-          torchEnabled: applied.torchEnabled != desired.torchEnabled ? desired.torchEnabled : null,
-          cropRect: !applied.hasSameCrop(desired) ? desired.cropRect ?? const CropRect() : null,
-        );
-        if (active) {
-          _applied = applied.copyWith(
-            zoomRatio: desired.zoomRatio,
-            torchEnabled: desired.torchEnabled,
-            cropRect: desired.cropRect ?? const CropRect(),
-          );
-        }
-      } else if (scanEnabled && (!applied.scanEnabled || _scanLease == null || _scanLease!.isClosed)) {
-        _scanLease?.close();
-        final scanLease = ScannerLease();
-        _scanLease = scanLease;
-        final delay = _desired.scanDelay;
-        await channel.startScan(delay, captureId: lease, subscriptionId: scanLease.id);
-        if (active) _applied = applied.copyWith(scanEnabled: true, scanDelay: delay);
-      } else if (scanEnabled && applied.scanDelay != desired.scanDelay) {
-        await channel.setScanDelay(desired.scanDelay, captureId: lease);
-        if (active) _applied = applied.copyWith(scanDelay: desired.scanDelay);
-      } else if (_pendingFocusLocked case final locked?) {
-        _pendingFocusLocked = null;
-        await channel.focus(lease, locked);
-      } else {
-        return;
+    }
+
+    final desired = consumer.configuration;
+    final applied = _appliedCamera;
+    final rejected = consumer.configurationRejected;
+    final geometry = consumer.geometry;
+    if (geometry != _appliedGeometry && (rejected || applied?.hasSameCamera(desired) == true)) {
+      await channel.updatePreviewGeometry(_captureId!, geometry);
+      if (active) _appliedGeometry = geometry;
+      return true;
+    }
+
+    if (!rejected) {
+      final previousSubscription = _subscriptionId;
+      try {
+        if (await _applyNextSetting(desired, applied)) return true;
+      } catch (error, stack) {
+        if (!active) return false;
+        if (_subscriptionId != previousSubscription) _subscriptionId = null;
+        _appliedCamera = null;
+        consumer.rejectConfiguration(desired, error);
+        if (_ready || consumer.configuration.hasSameSettings(desired)) rethrow;
+        // A correction arrived before startup completed. Keep this capture alive.
+        await consumer.reportError(error, stack);
+        return true;
       }
     }
+
+    if (_reconcileRequested) return true;
+    final locked = _pendingFocusLocked;
+    if (locked == null || !active) return false;
+    _pendingFocusLocked = null;
+    await channel.focus(_captureId!, locked);
+    return true;
+  }
+
+  /// Applies one camera or recognition setting and returns whether a native command was needed.
+  Future<bool> _applyNextSetting(ScannerConfiguration desired, ScannerConfiguration? applied) async {
+    if (applied == null || !applied.hasSameCamera(desired)) {
+      await _activate(desired);
+      return true;
+    }
+
+    final id = _captureId!;
+    if (!applied.hasSameCameraSettings(desired)) {
+      await channel.updateCameraSettings(
+        captureId: id,
+        zoomRatio: applied.zoomRatio != desired.zoomRatio ? desired.zoomRatio : null,
+        torchEnabled: applied.torchEnabled != desired.torchEnabled ? desired.torchEnabled : null,
+        cropRect: !applied.hasSameCrop(desired) ? desired.effectiveCropRect : null,
+      );
+      _appliedCamera = desired;
+    } else if (desired.recognitionEnabled && _subscriptionId == null) {
+      final subscription = _subscriptionId = newScannerId();
+      await channel.startScan(desired.scanDelay, captureId: id, subscriptionId: subscription);
+      _scanDelay = desired.scanDelay;
+    } else if (desired.recognitionEnabled && _scanDelay != desired.scanDelay) {
+      await channel.setScanDelay(desired.scanDelay, captureId: id);
+      _scanDelay = desired.scanDelay;
+    } else {
+      return false;
+    }
+    return true;
   }
 }

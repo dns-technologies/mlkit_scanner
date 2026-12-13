@@ -9,7 +9,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-internal class ScanResultSubscriptionTest {
+internal class FrameAnalysisTest {
+    // region ScanResultSubscription
     @Test
     fun `cancel releases subscription once`() {
         var cancellationCalls = 0
@@ -73,4 +74,5 @@ internal class ScanResultSubscriptionTest {
         subscription.cancel()
         assertEquals(1, calls)
     }
+    // endregion
 }

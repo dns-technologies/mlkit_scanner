@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/platform/scanner_preview.dart';
 import 'package:mlkit_scanner/widgets/camera_preview.dart';
 
-void main() {
+void main() => group('$CameraPreview', () {
   testWidgets('unregistered, starting and stopped outputs hide stale pixels', (tester) async {
     for (final description in [
       null,
@@ -85,4 +85,4 @@ void main() {
     expect(find.byType(ClipRect), findsOneWidget);
     expect(tester.widget<RotatedBox>(find.byType(RotatedBox)).quarterTurns, 1);
   });
-}
+});

@@ -1,4 +1,4 @@
-/// Barcode content value type.
+/// Kind of information encoded in a barcode.
 enum BarcodeValueType {
   /// The native content type is absent or not recognized by this plugin version.
   unknown,
@@ -62,7 +62,7 @@ extension BarcodeValueTypeCode on BarcodeValueType {
     BarcodeValueType.driverLicense: 12,
   };
 
-  /// Reverse lookup used while decoding native barcode results.
+  /// Content types indexed by their native barcode result codes.
   static final _codeToType = {for (final entry in _typeToCode.entries) entry.value: entry.key};
 
   /// Platform code of this barcode content type.

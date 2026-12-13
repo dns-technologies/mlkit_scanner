@@ -1,6 +1,5 @@
-package com.dns_technologies.mlkit_scanner.commands.base
+package com.dns_technologies.mlkit_scanner
 
-import com.dns_technologies.mlkit_scanner.PluginError
 import io.flutter.plugin.common.MethodChannel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/src/widgets/frozen_preview.dart';
 
-void main() {
+void main() => group('$FrozenPreview', () {
   final frameKey = GlobalKey<FrozenPreviewState>();
 
   Widget preview({
@@ -148,4 +148,4 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
-}
+});

@@ -1,16 +1,14 @@
 import 'package:flutter/services.dart';
 
-/// A typed native scanner failure with a message and native stack trace.
+/// A native scanner failure with a platform code, an optional message and a native stack trace when available.
 ///
-/// Known codes select a specific subtype; unknown codes retain their value in an
-/// [UnknownScannerException]. All subtypes remain [PlatformException]s.
+/// [ScannerException.fromPlatformException] preserves unrecognized codes in [UnknownScannerException].
 class ScannerException extends PlatformException {
   ScannerException({required super.code, super.message, super.stacktrace});
 
   ScannerException._fromPlatformException(PlatformException exception)
     : this(code: exception.code, message: exception.message, stacktrace: _nativeStackTrace(exception));
 
-  /// Converts every native error, including codes added by future versions.
   factory ScannerException.fromPlatformException(PlatformException exception) => switch (exception.code) {
     '1' => CameraInitializationException._(exception),
     '2' => CameraPermissionException._(exception),
@@ -29,6 +27,7 @@ class ScannerException extends PlatformException {
     return '$runtimeType($context)';
   }
 
+  /// Extracts the native stack trace from a platform failure, or returns null when none was supplied.
   static String? _nativeStackTrace(PlatformException exception) {
     if (exception.stacktrace != null) return exception.stacktrace;
     final details = exception.details;
