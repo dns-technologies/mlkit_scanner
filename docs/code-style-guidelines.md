@@ -6,6 +6,64 @@ order on Dart, Kotlin and Swift. Generated sources are excluded.
 
 Test filenames and grouping follow the [test guidelines](test-guidelines.md).
 
+## Responsibilities and state
+
+- Give each class one responsibility that can be described in a short sentence.
+  Split a class when an operation has its own state, lifetime or failure handling.
+  Keep closely related operations together. Remove layers that only forward calls
+  or duplicate another object's decisions.
+- Keep mutable state private to its owner. Expose read-only observations and
+  methods that perform complete operations. A caller should never have to set
+  several flags in the right order to make another object consistent. Kotlin
+  `private set` and Swift `private(set)` are suitable for observable values.
+  Keep callback and delegate registration compatible with the platform contract.
+- Expose immutable input values directly. A read-only reference to a mutable
+  collection, notifier or camera still allows mutation. Keep owned resources
+  private and expose only the operations or read-only views consumers need.
+- Derive state from existing values when possible. Use an enum or a single
+  pending operation for mutually exclusive phases. Keep independent conditions
+  separate. Retain identity checks, locks or cancellation tokens when they
+  protect a specific lifetime or ordering guarantee.
+- Put shared behavior in Dart when both platforms need the same decision.
+  Keep device capabilities, platform argument decoding, thread affinity and
+  resource cleanup with the native component that enforces them.
+
+## Scanner lifecycle and configuration
+
+- A widget supplies a complete desired configuration and reports Flutter
+  visibility changes. The controller owns the accepted settings, validation,
+  configuration comparison and derived presentation state. A widget reads
+  the controller's decisions about preview, crop, recognition and focus.
+- Keep the Flutter key stable across ordinary rebuilds. Change it for an
+  explicit restart. Avoid a second widget session identifier.
+  `BarcodeScannerController` allocates its own `id`. Capture and subscription
+  identifiers belong to their respective owners so late events cannot reach
+  a replacement.
+- Define local validation once in `ScannerConfiguration.validate`. The
+  controller validates the complete update synchronously before accepting
+  it. The runtime consumes the accepted settings. Keep the last
+  valid settings on invalid input, block new captures and report a repeated
+  invalid request once. Correcting input to the previous settings must also
+  unblock capture. Keep native rejection and retry policy separate from
+  local validation.
+- The capture session compares desired and applied settings. Apply only
+  differences, including explicit resets. When a command finishes, check the
+  latest request before issuing more work. Avoid restarting for ordinary
+  settings changes or retrying failed commands on unrelated rebuilds.
+- Keep fallible registration separate from local construction when an object
+  must remain usable after failure. The operation owner handles synchronous
+  and asynchronous failures once, preserves the stack and ignores stale
+  callbacks. The widget delivers errors to its current handler without
+  capturing a controller to check its identity.
+- Make completion guarantees explicit. Await cleanup that belongs to a
+  shutdown operation. Keep independent work concurrent and handle failures
+  without skipping other cleanup. Use a named helper when nesting futures
+  obscures which work the caller waits for.
+
+When simplifying, compare observable behavior and cost. Check camera restarts,
+native calls, frame copies and work on the frame path. Exercise the affected
+failure, retry, pause and handoff cases using the [test guidelines](test-guidelines.md).
+
 ## Enum mapping fallbacks
 
 On every platform, when an enum has an `unknown` value, use it when no mapping
@@ -53,6 +111,11 @@ In particular:
 - Prefer `final` for state that is assigned once and `const` when appropriate.
   Initialize non-nullable fields in declarations or constructor initializer
   lists; use `late` only when initialization must actually be deferred.
+- For widgets and immutable values such as `Barcode` and `CropRect`, use
+  public `final` fields and initializing formals such as `required this.onScan`
+  and `this.scaleWidth = 1`. Use a separate typed parameter when construction
+  transforms the input or protects mutable state. Avoid private backing
+  fields and forwarding getters for unchanged values.
 - Use getters for property-like, side-effect-free access; use methods for work.
   Avoid redundant accessor methods for ordinary fields.
 - Keep asynchronous return types and error propagation explicit. Await required

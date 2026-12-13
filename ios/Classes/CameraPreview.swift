@@ -72,8 +72,8 @@ final class CameraPreview: NSObject, CameraPreviewing {
     private var orientationObserver: NSObjectProtocol?
     /// Recognition handler shared across queues, protected by lifetimeLock.
     private var frameHandler: RecognitionHandler?
-    /// Thread-safe access to the recognition handler for incoming frames.
-    private var handler: RecognitionHandler? {
+    /// Recognition endpoint for current and future frame receivers.
+    var recognitionHandler: RecognitionHandler? {
         get {
             lifetimeLock.lock()
             defer {
@@ -85,6 +85,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
             lifetimeLock.lock()
             frameHandler = newValue
             lifetimeLock.unlock()
+            receiver?.setHandler(newValue)
         }
     }
     /// Delegate for preview metadata, torch changes and focus permission.
@@ -93,14 +94,6 @@ final class CameraPreview: NSObject, CameraPreviewing {
     private(set) var isInitialized = false
     /// Whether the selected camera currently reports its torch as active.
     var isTorchActive: Bool { sync { camera?.isTorchActive ?? false } }
-    /// Recognition endpoint used for subsequently submitted camera frames.
-    var recognitionHandler: RecognitionHandler? {
-        get { handler }
-        set {
-            handler = newValue
-            receiver?.setHandler(newValue)
-        }
-    }
 
     init(output: CameraPreviewOutput) {
         self.output = output
@@ -196,7 +189,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
             if let start = start { self.finish(start, error: nil) }
         }
         self.receiver = receiver
-        receiver.setRecognition(handler, viewport: viewport)
+        receiver.setRecognition(recognitionHandler, viewport: viewport)
         videoOutput?.setSampleBufferDelegate(receiver, queue: analysisQueue)
         configureOrientation()
     }
@@ -330,7 +323,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
     func setCropArea(_ cropRect: CropRect) {
         sync {
             crop = cropRect
-            receiver?.setRecognition(handler, viewport: viewport)
+            receiver?.setRecognition(recognitionHandler, viewport: viewport)
         }
     }
 
@@ -338,7 +331,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
     func updateGeometry(_ size: CGSize) {
         sync {
             viewport = size
-            receiver?.setRecognition(handler, viewport: viewport)
+            receiver?.setRecognition(recognitionHandler, viewport: viewport)
         }
     }
 

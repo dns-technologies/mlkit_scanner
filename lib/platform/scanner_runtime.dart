@@ -260,6 +260,7 @@ class ScannerRuntime {
     final owners = {_session?.consumer, _pause?.owner}.nonNulls;
     _consumers.clear();
     _lastOwner = null;
+    // These local broadcast streams have no asynchronous cancellation handlers.
     for (final subscription in _events) {
       unawaited(subscription.cancel());
     }

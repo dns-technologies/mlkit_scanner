@@ -14,6 +14,14 @@ import 'package:mlkit_scanner/widgets/camera_preview.dart';
 import 'scanner_overlay.dart';
 
 /// Displays a native camera preview and recognizes barcodes.
+///
+/// Multiple scanners can stay mounted on the same route. They share one camera
+/// session per Flutter engine. The scanner with the last accepted capture request
+/// controls the camera and receives scan results. The previous owner keeps its
+/// last preview frame when available.
+///
+/// For tabs that stay mounted, enable [TickerMode] only on the selected tab.
+/// Its scanner requests capture automatically when the tab becomes active.
 class BarcodeScanner extends StatefulWidget {
   const BarcodeScanner({
     required this.onScan,
@@ -118,7 +126,8 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
   @override
   void didUpdateWidget(covariant BarcodeScanner oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_controller.applyConfiguration(widget._configuration)) _capture();
+    // The tab selection can change in the same build, before didChangeDependencies runs.
+    if (_controller.applyConfiguration(widget._configuration)) _syncVisibility(configurationChanged: true);
   }
 
   /// Refreshes preview and focus feedback after an ownership change.
@@ -185,11 +194,6 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
     if (_active) unawaited(_controller.focus(locked: locked));
   }
 
-  /// Requests camera ownership for an eligible visible scanner.
-  void _capture() {
-    if (_active && !_controller.isCurrent) unawaited(_controller.capture());
-  }
-
   /// Delivers the error to the current widget callback or Flutter's error reporter.
   void _report(Object error, StackTrace stack) {
     if (!mounted) return;
@@ -220,7 +224,7 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
 
   /// Adapts camera ownership and recognition to route visibility and app lifecycle.
   /// A popup suspends recognition while preserving the visible preview. Backgrounding stops the camera.
-  void _syncVisibility({bool deferRelease = true}) {
+  void _syncVisibility({bool deferRelease = true, bool configurationChanged = false}) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     final route = ModalRoute.of(context);
     final routeCurrent = route?.isCurrent ?? true;
@@ -228,10 +232,10 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
         TickerMode.valuesOf(context).enabled &&
         !const {AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.detached}.contains(lifecycle);
     final routeChanged = _controller.setForeground(routeCurrent);
-    if (_active == active && !routeChanged) return;
+    if (_active == active && !routeChanged && !configurationChanged) return;
     _active = active;
     if (active) {
-      _capture();
+      if (!_controller.isCurrent) unawaited(_controller.capture());
     } else if (deferRelease) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _releaseIfHidden());
     } else if (_controller.isCurrent) {

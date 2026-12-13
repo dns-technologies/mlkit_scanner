@@ -86,6 +86,19 @@ The test filename still follows the source filename.
 References: [JUnit 4 Enclosed runner](https://github.com/junit-team/junit4/wiki/Test-runners),
 [XCTest test cases and methods](https://developer.apple.com/documentation/xctest/defining-test-cases-and-test-methods).
 
+## Configuration and lifecycle tests
+
+Check observable decisions through public operations and recorded platform
+calls. For a configuration change, verify which commands run, which settings
+they carry and whether an unchanged update avoids work. For a rejected
+update, check error delivery, repeated input and recovery.
+
+Control asynchronous completion with the existing fixtures, pending replies
+or a test clock. For ownership changes, complete the old request after the
+new one and check which consumer receives the result. For shutdown, check
+that required cleanup finishes even when one operation fails. Avoid timing
+guesses and assertions about private flags.
+
 ## Review and verification
 
 Before adding or moving a test:

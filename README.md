@@ -370,17 +370,34 @@ call it only on iOS and handle errors through its returned future.
 
 ## Navigation and resource lifetime
 
+Multiple `BarcodeScanner` widgets can stay mounted, including on the same route.
+They share one camera session per Flutter engine. **The last accepted capture
+request determines which scanner owns the camera.** Only that scanner controls
+the camera and receives recognition results. The previous owner keeps its last
+preview frame when available.
+
 Each widget retains its own zoom, torch, crop, camera and recognition settings.
-Visible scanners share a camera stream and texture; the selected scanner supplies
-current settings and receives results. Switching routes reuses that output,
-and each screen can show the live stream while its own capture is still being configured.
-Only one scanner owns camera controls and recognition at a time. Multiple visible
-widgets do not provide independent camera streams or simultaneous recognition.
+If two scanners are visible side by side, changing settings on either one can
+transfer ownership. Removing the owner starts the grace period. Another scanner
+must request capture to take over, for example when its route becomes current
+again. It can reuse the live stream while its settings are being applied.
+
+For tabs that stay mounted, enable `TickerMode` only on the selected tab.
+Selecting a tab lets its scanner request capture automatically with its latest
+settings. Keep the widget keys stable. Setting `scanning: false` disables
+recognition but still allows the widget to request the camera.
+
+```dart
+TickerMode(
+  enabled: selectedIndex == index,
+  child: BarcodeScanner(scanning: true, onScan: onScan),
+)
+```
 
 Opening a dropdown, dialog or modal bottom sheet above the scanner suspends
 recognition while keeping its camera session and live preview. Closing the modal
-resumes recognition with the latest settings. If the modal contains a scanner,
-that scanner takes ownership; closing it returns ownership to the page scanner.
+resumes recognition with the latest settings. If a scanner in the modal takes
+ownership, the page scanner requests capture again when its route becomes current.
 An opaque page hiding the scanner releases its capture and starts the grace period.
 Backgrounding the app stops camera work immediately.
 

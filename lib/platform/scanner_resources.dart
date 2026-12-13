@@ -32,7 +32,7 @@ class ScannerResources {
   Future<void> open() async {
     final current = _subscription ??= _PreviewSubscription(_channel, _preview);
     try {
-      await current.ready;
+      await current.open();
     } catch (_) {
       if (identical(_subscription, current)) _subscription = null;
       await current.close();
@@ -88,11 +88,14 @@ class _PreviewSubscription {
   /// Subscription ID shared by the initial snapshot and subsequent preview events.
   final _id = newScannerId();
 
-  /// Completion of preview startup after the initial snapshot or a newer update has been published.
-  late final Future<void> ready = _subscribe();
+  /// Shared completion of the initial preview request.
+  Future<void>? _opening;
 
   /// Listener for native preview updates, or null once the subscription is closed.
   StreamSubscription<PreviewEvent>? _events;
+
+  /// Starts delivery once and waits for the initial snapshot or a newer update.
+  Future<void> open() => _opening ??= _subscribe();
 
   /// Starts preview delivery. An update received during startup takes precedence over the initial snapshot.
   Future<void> _subscribe() async {
@@ -111,6 +114,7 @@ class _PreviewSubscription {
     final events = _events;
     if (events == null) return;
     _events = null;
+    // The local broadcast stream detaches synchronously. Only native unsubscription owns cleanup.
     unawaited(events.cancel());
     await _channel.unsubscribePreview(_id);
   }

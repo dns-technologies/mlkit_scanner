@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
 
+/// Launches the scanner demo.
 void main() => runApp(const MyApp());
 
 /// Demonstrates recognition and declarative camera controls.

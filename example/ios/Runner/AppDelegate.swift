@@ -1,6 +1,7 @@
 import UIKit
 import Flutter
 
+/// Registers the demo's Flutter plugins at launch.
 @UIApplicationMain
 @objc class AppDelegate: FlutterAppDelegate {
   override func application(

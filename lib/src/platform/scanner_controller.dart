@@ -125,23 +125,24 @@ class BarcodeScannerController implements ScannerConsumer {
     if (_disposed) return;
 
     _disposed = true;
-    unawaited(
-      _runtime?.unregister(this).catchError((Object error, StackTrace stack) {
-        FlutterError.reportError(
-          FlutterErrorDetails(
-            exception: error,
-            stack: stack,
-            library: 'mlkit_scanner',
-            context: ErrorDescription('while releasing a scanner widget'),
-          ),
-        );
-      }),
-    );
+    unawaited(_runtime?.unregister(this).catchError(_reportDisposalError));
     // An event or preview listener may dispose its own controller during delivery.
     scheduleMicrotask(() {
       _captureState.value = ScannerCaptureState.released;
       _captureState.dispose();
     });
+  }
+
+  /// Reports cleanup failures to Flutter after the widget's error handler is no longer available.
+  void _reportDisposalError(Object error, StackTrace stack) {
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stack,
+        library: 'mlkit_scanner',
+        context: ErrorDescription('while releasing a scanner widget'),
+      ),
+    );
   }
 
   @override

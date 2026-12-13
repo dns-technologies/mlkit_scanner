@@ -1,5 +1,23 @@
 # Comments respect encapsulation
 
+## Coverage
+
+Write documentation in English across Dart, Kotlin and Swift, including
+the example. Document each production type, stored field, getter and method,
+including private helpers. Include the purpose of callbacks, resource owners,
+pending work and flags. A field comment should say what the value represents
+or protects. Put the rules for changing it on the operation that owns them.
+For example, describe an invalid configuration as "Latest rejected settings
+used to suppress duplicate errors." Describe recovery on the update method.
+
+Use `///` for Dart and Swift and KDoc for Kotlin. Kotlin primary constructor
+properties may use `@property` on the type. The constructor and override
+rules below take precedence. Local variables, test cases and fixture setup
+do not need a comment per declaration. Explain unusual test constraints
+near the relevant setup or assertion.
+
+## Keep contracts local
+
 This rule applies to documentation and inline comments throughout the plugin,
 including Dart, Android and iOS code.
 
@@ -55,8 +73,9 @@ valid ranges, meaningful defaults, failure behavior, ownership, threading and
 completion guarantees. A numeric example that explains normalized coordinates
 is useful; restating the literal assigned to a private constant is not.
 
-If a comment adds nothing beyond the declaration, remove it rather than inventing
-an explanation. Implementation reasoning belongs inside the body, next to the
+Replace redundant documentation with the purpose of the declaration, the
+meaning of its data or a useful guarantee. Remove redundant inline comments.
+Implementation reasoning belongs inside the body, next to the
 relevant code, using an ordinary comment. Such comments may refer to concrete
 operations and values when explaining a constraint or a non-obvious choice.
 Do not move a redundant description into the body just to keep it.

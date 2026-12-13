@@ -167,6 +167,45 @@ void _scannerTests() {
       await h.dispose();
     });
 
+    testWidgets('changing zoom on the outgoing tab keeps capture on the selected tab', (tester) async {
+      final results = <int>[];
+      Widget tabs(int selected, {double secondZoom = 1}) => app(
+        IndexedStack(
+          index: selected,
+          children: [
+            for (final index in [0, 1])
+              TickerMode(
+                enabled: selected == index,
+                child: BarcodeScanner(scanning: true, zoomRatio: index == 1 ? secondZoom : 1, onScan: (_) => results.add(index)),
+              ),
+          ],
+        ),
+      );
+
+      await tester.pumpWidget(tabs(1));
+      await tester.pump();
+      final second = h.leases.keys.single;
+      await tester.pumpWidget(tabs(0, secondZoom: 2));
+      await tester.pump();
+      for (final id in h.leases.keys) {
+        await h.event(id, 'first tab');
+      }
+      await tester.pump();
+      expect(results, [0]);
+
+      await tester.pumpWidget(tabs(1, secondZoom: 2));
+      await tester.pump();
+      await h.event(second, 'second tab');
+      await tester.pump();
+      expect(results, [0, 1]);
+      final captures = h.calls.where((call) => call.method == 'capture');
+      expect(captures, hasLength(3));
+      expect((captures.last.arguments as Map)['configuration'], containsPair('zoomRatio', 2.0));
+      expect(h.methods, isNot(contains('disposeScanner')));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
     testWidgets('hidden registered widget allows resources to expire', (tester) async {
       final key = GlobalKey();
       Widget page(bool enabled) => app(TickerMode(enabled: enabled, child: BarcodeScanner(key: key, onScan: (_) {})));

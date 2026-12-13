@@ -85,7 +85,7 @@ internal class XCamera(
     override val torchEnabled: Boolean?
         get() = binding?.camera?.cameraInfo?.torchState?.value?.let { it == androidx.camera.core.TorchState.ON }
     override val isReady: Boolean
-        get() = binding?.let { it.initialized && it.availability == CameraAvailability.Open } == true
+        get() = binding?.isReady == true
     /** Current default-display rotation. */
     private val rotation: Int
         get() = displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
@@ -99,10 +99,7 @@ internal class XCamera(
 
             override fun onDisplayChanged(id: Int) {
                 if (id != Display.DEFAULT_DISPLAY) return
-                binding?.let {
-                    it.preview.targetRotation = rotation
-                    it.analysis.targetRotation = rotation
-                }
+                binding?.updateRotation(rotation)
             }
         }
 
@@ -191,12 +188,7 @@ internal class XCamera(
                     }
                     val current = Binding(start, camera, preview, analysis)
                     state = current
-                    current.setFrameReceiver(frameReceiver)
-                    camera.cameraInfo.cameraState.observeForever(current.observer)
-                    if (binding === current) {
-                        current.initialized = true
-                        current.publishAvailability()
-                    }
+                    current.attach()
                 } catch (error: Exception) {
                     // Cleanup may start a replacement synchronously. Only the original idle
                     // state can report this attempt's failure to its waiters and owner.
@@ -224,60 +216,7 @@ internal class XCamera(
     private fun createPreview(start: Start): Preview {
         val builder =
             Preview.Builder().setTargetRotation(rotation).setResolutionSelector(RESOLUTION)
-        // Track captures on main only until the current surface has its first completed frame.
-        Camera2Interop.Extender(builder)
-            .setSessionCaptureCallback(
-                object : CameraCaptureSession.CaptureCallback() {
-                    /** First-frame request being tracked on main. */
-                    private var tracking: CameraTextureOutput.FirstFrame? = null
-                    /** Camera2 session that started the candidate captures. */
-                    private var captureSession: CameraCaptureSession? = null
-                    /** Recent candidate frame numbers from that session, stored on main. */
-                    private val frames = mutableSetOf<Long>()
-
-                    override fun onCaptureStarted(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        timestamp: Long,
-                        frameNumber: Long,
-                    ) {
-                        val firstFrame = output.awaitedFrame ?: return
-                        if (binding?.start !== start) return
-                        mainExecutor.execute {
-                            if (binding?.start !== start || output.awaitedFrame !== firstFrame) return@execute
-                            if (tracking !== firstFrame || captureSession !== session) {
-                                tracking = firstFrame
-                                captureSession = session
-                                frames.clear()
-                            }
-                            frames.add(frameNumber)
-                            // Bound retained frames if Camera2 omits a completion.
-                            frames.removeAll { it < frameNumber - 8 }
-                        }
-                    }
-
-                    override fun onCaptureCompleted(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        result: TotalCaptureResult,
-                    ) {
-                        val firstFrame = output.awaitedFrame ?: return
-                        if (binding?.start !== start) return
-                        // Pass only the frame number so the main-thread queue does not retain Camera2 metadata.
-                        val frameNumber = result.frameNumber
-                        mainExecutor.execute {
-                            if (binding?.start !== start || output.awaitedFrame !== firstFrame ||
-                                tracking !== firstFrame || captureSession !== session ||
-                                !frames.remove(frameNumber)
-                            ) return@execute
-                            frames.clear()
-                            captureSession = null
-                            tracking = null
-                            output.frameCaptured(firstFrame)
-                        }
-                    }
-                }
-            )
+        Camera2Interop.Extender(builder).setSessionCaptureCallback(FirstFrameCallback(start))
         return builder.build().also { it.setSurfaceProvider(output) }
     }
 
@@ -289,53 +228,13 @@ internal class XCamera(
 
     override fun isBound() = binding != null
 
-    override fun resetFocus(): Deferred<Unit> {
-        val current = binding ?: throw PluginError.CameraIsNotInitialized
-        val alreadyDefault = isReady && current.canSkipFirstFocusReset
-        current.canSkipFirstFocusReset = false
-        if (alreadyDefault) return CompletableDeferred(Unit)
-        return cameraCall("Failed to reset camera focus") {
-            current.camera.cameraControl.cancelFocusAndMetering()
-        }
-    }
+    override fun resetFocus(): Deferred<Unit> = requireBinding().resetFocus()
 
-    override fun focus(resetDelayMs: Long, x: Float, y: Float): Deferred<Unit> {
-        val current = binding ?: throw PluginError.CameraIsNotInitialized
-        if (!x.isFinite() || !y.isFinite()) throw PluginError.InvalidArguments
-        val resolution = current.preview.resolutionInfo ?: throw PluginError.CameraIsNotInitialized
-        val crop = resolution.cropRect
-        val degree = current.camera.cameraInfo.getSensorRotationDegrees(rotation)
-        val point =
-            sourcePoint(
-                x / previewSize.width,
-                y / previewSize.height,
-                crop.width().toFloat(),
-                crop.height().toFloat(),
-                previewSize,
-                degree,
-            )
-        val factory =
-            SurfaceOrientedMeteringPointFactory(
-                resolution.resolution.width.toFloat(),
-                resolution.resolution.height.toFloat(),
-                current.preview,
-            )
-        val metering = factory.createPoint(crop.left + point.x, crop.top + point.y)
-        val action =
-            FocusMeteringAction.Builder(metering)
-                .apply {
-                    if (resetDelayMs > 0) setAutoCancelDuration(resetDelayMs, TimeUnit.MILLISECONDS)
-                    else disableAutoCancel()
-                }
-                .build()
-        current.canSkipFirstFocusReset = false
-        return cameraCall("Failed to focus camera at ($x, $y)") {
-            current.camera.cameraControl.startFocusAndMetering(action)
-        }
-    }
+    override fun focus(resetDelayMs: Long, x: Float, y: Float): Deferred<Unit> =
+        requireBinding().focus(resetDelayMs, x, y)
 
     override fun setZoomRatio(ratio: Float): Deferred<Unit> {
-        val camera = requireCamera()
+        val camera = requireBinding().camera
         val zoom = camera.cameraInfo.zoomState.value ?: throw PluginError.CameraIsNotInitialized
         if (!ratio.isFinite() || ratio !in zoom.minZoomRatio..zoom.maxZoomRatio)
             throw PluginError.InvalidArguments
@@ -345,7 +244,7 @@ internal class XCamera(
     }
 
     override fun setTorch(enabled: Boolean): Deferred<Unit> {
-        val camera = requireCamera()
+        val camera = requireBinding().camera
         if (!camera.cameraInfo.hasFlashUnit()) {
             if (enabled) throw PluginError.DeviceHasNotFlash
             return CompletableDeferred(Unit)
@@ -355,8 +254,8 @@ internal class XCamera(
         }
     }
 
-    /** Returns the active SDK camera or reports an uninitialized scanner. */
-    private fun requireCamera() = binding?.camera ?: throw PluginError.CameraIsNotInitialized
+    /** Returns the active binding or reports an uninitialized scanner. */
+    private fun requireBinding() = binding ?: throw PluginError.CameraIsNotInitialized
 
     override fun unbind() {
         if (state !== Disposed) stopBinding(Idle())
@@ -378,13 +277,7 @@ internal class XCamera(
         val previous = binding
         state = next
         if (readiness.isCompleted) readiness = CompletableDeferred()
-        if (previous != null) {
-            previous.camera.cameraInfo.cameraState.removeObserver(previous.observer)
-            provider?.unbind(previous.preview, previous.analysis)
-            previous.setFrameReceiver(null)
-            output.pause()
-            previous.start.onAvailability(CameraAvailability.Closed())
-        }
+        previous?.detach()
     }
 
     override fun dispose() {
@@ -404,7 +297,11 @@ internal class XCamera(
     /** Unbound camera that can accept a new start request. */
     private class Idle : BindingState
 
-    /** Pending camera start retained while the preview surface is unavailable. */
+    /**
+     * Camera binding suspended until a preview surface becomes available.
+     *
+     * @property start Original request to resume when the surface returns.
+     */
     private class Suspended(val start: Start) : BindingState
 
     /** Terminal state that rejects new bindings and stale callbacks. */
@@ -422,30 +319,157 @@ internal class XCamera(
         val onError: OnError,
     ) : BindingState
 
+    /**
+     * Confirms the first frame of a preview stream by matching capture starts and completions.
+     *
+     * @property start Binding request whose frames are eligible for confirmation.
+     */
+    private inner class FirstFrameCallback(private val start: Start) : CameraCaptureSession.CaptureCallback() {
+        /** First-frame request being tracked on main. */
+        private var tracking: CameraTextureOutput.FirstFrame? = null
+        /** Camera2 session that started the candidate captures. */
+        private var captureSession: CameraCaptureSession? = null
+        /** Recent candidate frame numbers from that session, stored on main. */
+        private val frames = mutableSetOf<Long>()
+
+        override fun onCaptureStarted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            timestamp: Long,
+            frameNumber: Long,
+        ) {
+            val firstFrame = output.awaitedFrame ?: return
+            if (binding?.start !== start) return
+            mainExecutor.execute {
+                if (binding?.start !== start || output.awaitedFrame !== firstFrame) return@execute
+                if (tracking !== firstFrame || captureSession !== session) {
+                    tracking = firstFrame
+                    captureSession = session
+                    frames.clear()
+                }
+                frames.add(frameNumber)
+                // Bound retained frames if Camera2 omits a completion.
+                frames.removeAll { it < frameNumber - 8 }
+            }
+        }
+
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            val firstFrame = output.awaitedFrame ?: return
+            if (binding?.start !== start) return
+            // Pass only the frame number so the main-thread queue does not retain Camera2 metadata.
+            val frameNumber = result.frameNumber
+            mainExecutor.execute {
+                if (binding?.start !== start || output.awaitedFrame !== firstFrame ||
+                    tracking !== firstFrame || captureSession !== session ||
+                    !frames.remove(frameNumber)
+                ) return@execute
+                frames.clear()
+                captureSession = null
+                tracking = null
+                output.frameCaptured(firstFrame)
+            }
+        }
+    }
+
+    /** CameraX use cases, device readiness and focus state for one camera binding. */
     private inner class Binding(
         /** Start request associated with these bound use cases. */
         val start: Start,
         /** CameraX camera used for readiness observation and device controls. */
         val camera: AndroidXCamera,
         /** Preview use case connected to the persistent Flutter texture. */
-        val preview: Preview,
+        private val preview: Preview,
         /** Frame-analysis use case owned by this binding. */
-        val analysis: ImageAnalysis,
+        private val analysis: ImageAnalysis,
     ) : BindingState {
         /** Last delivered state used to suppress duplicate readiness notifications. */
-        var availability: CameraAvailability? = null
-            private set
+        private var availability: CameraAvailability? = null
         /** Whether binding setup is complete and camera availability can be reported. */
-        var initialized = false
+        private var initialized = false
+        /** Whether the attached device is open and ready for controls. */
+        val isReady: Boolean get() = initialized && availability == CameraAvailability.Open
         /** Whether a confirmed closed device can use its default metering on the first capture. */
-        var canSkipFirstFocusReset = false
+        private var canSkipFirstFocusReset = false
         /** Current frame analyzer, or null while only preview is active. */
         @Volatile private var analyzer: ImageAnalysis.Analyzer? = null
         /** Observer for device availability changes during this camera binding. */
-        val observer =
+        private val observer =
             Observer<AndroidXCameraState> { state ->
                 if (binding === this) updateAvailability(state)
             }
+
+        /** Starts frame delivery and publishes device availability once observation is installed. */
+        fun attach() {
+            setFrameReceiver(frameReceiver)
+            camera.cameraInfo.cameraState.observeForever(observer)
+            if (binding !== this) return
+            initialized = true
+            publishAvailability()
+        }
+
+        /** Stops callbacks and releases only this binding's use cases before reporting closure. */
+        fun detach() {
+            camera.cameraInfo.cameraState.removeObserver(observer)
+            provider?.unbind(preview, analysis)
+            setFrameReceiver(null)
+            output.pause()
+            start.onAvailability(CameraAvailability.Closed())
+        }
+
+        /** Keeps the preview and recognition frames in the same display orientation. */
+        fun updateRotation(rotation: Int) {
+            preview.targetRotation = rotation
+            analysis.targetRotation = rotation
+        }
+
+        /** Restores autofocus unless this device is known to have its initial metering settings. */
+        fun resetFocus(): Deferred<Unit> {
+            val alreadyDefault = isReady && canSkipFirstFocusReset
+            canSkipFirstFocusReset = false
+            if (alreadyDefault) return CompletableDeferred(Unit)
+            return cameraCall("Failed to reset camera focus") {
+                camera.cameraControl.cancelFocusAndMetering()
+            }
+        }
+
+        /** Applies a viewport focus point to the bound camera in its current rotation. */
+        fun focus(resetDelayMs: Long, x: Float, y: Float): Deferred<Unit> {
+            if (!x.isFinite() || !y.isFinite()) throw PluginError.InvalidArguments
+            val resolution = preview.resolutionInfo ?: throw PluginError.CameraIsNotInitialized
+            val crop = resolution.cropRect
+            val degree = camera.cameraInfo.getSensorRotationDegrees(rotation)
+            val point =
+                sourcePoint(
+                    x / previewSize.width,
+                    y / previewSize.height,
+                    crop.width().toFloat(),
+                    crop.height().toFloat(),
+                    previewSize,
+                    degree,
+                )
+            val factory =
+                SurfaceOrientedMeteringPointFactory(
+                    resolution.resolution.width.toFloat(),
+                    resolution.resolution.height.toFloat(),
+                    preview,
+                )
+            val metering = factory.createPoint(crop.left + point.x, crop.top + point.y)
+            val action =
+                FocusMeteringAction.Builder(metering)
+                    .apply {
+                        if (resetDelayMs > 0) setAutoCancelDuration(resetDelayMs, TimeUnit.MILLISECONDS)
+                        else disableAutoCancel()
+                    }
+                    .build()
+            canSkipFirstFocusReset = false
+            return cameraCall("Failed to focus camera at ($x, $y)") {
+                camera.cameraControl.startFocusAndMetering(action)
+            }
+        }
 
         /** Changes the repeating analysis target without replacing this camera binding. */
         fun setFrameReceiver(onFrame: OnCameraFrame?) {
@@ -503,7 +527,7 @@ internal class XCamera(
         }
 
         /** Notifies the listener of the current device state and completes pending waits when the camera is ready. */
-        fun publishAvailability() {
+        private fun publishAvailability() {
             val state = availability ?: return
             start.onAvailability(state)
             if (binding === this && isReady) readiness.complete(Unit)
