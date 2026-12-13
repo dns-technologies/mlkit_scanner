@@ -203,7 +203,7 @@ internal class ScannerTest {
 
         @Test
         fun `new owner analyzes immediately during previous owner's successful cooldown`() {
-            val fixture = Fixture(analysisResult = BARCODE)
+            val fixture = Fixture(analysisResult = BARCODES)
             fixture.scanner.captureForTest()
             fixture.scanner.startScan(periodMs = 5_000)
             fixture.emitFrame()
@@ -221,7 +221,7 @@ internal class ScannerTest {
 
         @Test
         fun `start scan updates analyzer period`() {
-            val fixture = Fixture(analysisResult = BARCODE)
+            val fixture = Fixture(analysisResult = BARCODES)
             fixture.scanner.captureForTest()
 
             fixture.scanner.startScan(periodMs = 250)
@@ -244,7 +244,7 @@ internal class ScannerTest {
             val analyzer = BlockingResultAnalyzer(analysisStarted, allowAnalysisToFinish)
             val camera = FakeCamera()
             val scanner = scannerForTest(camera, analyzer)
-            val received = mutableListOf<Barcode>()
+            val received = mutableListOf<List<Barcode>>()
             scanner.subscribeToScanResults(received::add)
             scanner.captureForTest()
             scanner.startScan(periodMs = 0)
@@ -261,7 +261,7 @@ internal class ScannerTest {
 
                 assertTrue(received.isEmpty())
                 camera.emitFrame(testFrame())
-                assertEquals(listOf(BARCODE), received)
+                assertEquals(listOf(BARCODES), received)
             } finally {
                 allowAnalysisToFinish.countDown()
                 executor.shutdownNow()
@@ -272,7 +272,7 @@ internal class ScannerTest {
         fun `cancelled frame still preparing its crop does not enter recognition`() {
             val cropRequested = CountDownLatch(1)
             val allowCrop = CountDownLatch(1)
-            val analyzer = FakeAnalyzer({ 0L }, BARCODE)
+            val analyzer = FakeAnalyzer({ 0L }, BARCODES)
             val camera = FakeCamera()
             val scanner = scannerForTest(camera, analyzer)
             scanner.captureForTest()
@@ -307,19 +307,19 @@ internal class ScannerTest {
         fun `active scan job publishes analyzer result`() {
             val camera = FakeCamera()
             val scanner = scannerForTest(camera, ResultAnalyzer())
-            val received = mutableListOf<Barcode>()
+            val received = mutableListOf<List<Barcode>>()
             scanner.subscribeToScanResults(received::add)
             scanner.captureForTest()
             scanner.startScan(periodMs = 0)
 
             camera.emitFrame(testFrame())
 
-            assertEquals(listOf(BARCODE), received)
+            assertEquals(listOf(BARCODES), received)
         }
 
         private class Fixture(
             private val frameCropRect: Rect = Rect(0, 0, 720, 1280),
-            analysisResult: Barcode? = null,
+            analysisResult: List<Barcode>? = null,
         ) {
             private var currentTimeMs = 0L
             val camera = FakeCamera()
@@ -362,14 +362,14 @@ internal class ScannerTest {
 
         private class FakeAnalyzer(
             currentTimeMs: () -> Long,
-            private val analysisResult: Barcode?,
+            private val analysisResult: List<Barcode>?,
         ) : ImageBarcodeAnalyzer(currentTimeMs = currentTimeMs) {
             var acceptedAnalysisCalls = 0
                 private set
             var lastCropRect: Rect? = null
                 private set
 
-            override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): Barcode? {
+            override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode>? {
                 lastCropRect = cropRect
                 frame.useNv21(
                     cropRect = cropRect,
@@ -385,17 +385,17 @@ internal class ScannerTest {
             private val analysisStarted: CountDownLatch,
             private val allowAnalysisToFinish: CountDownLatch,
         ) : ImageBarcodeAnalyzer({ 0L }) {
-            override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): Barcode {
+            override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode> {
                 analysisStarted.countDown()
                 allowAnalysisToFinish.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                return BARCODE
+                return BARCODES
             }
 
             override fun disposeAnalyzer() = Unit
         }
 
         private class ResultAnalyzer : ImageBarcodeAnalyzer({ 0L }) {
-            override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): Barcode = BARCODE
+            override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode> = BARCODES
 
             override fun disposeAnalyzer() = Unit
         }
@@ -465,12 +465,12 @@ internal class ScannerTest {
         private companion object {
             const val TEST_TIMEOUT_MS = 1_000L
             const val FAILED_ANALYSIS_INTERVAL_MS = 1_000L
-            val BARCODE = Barcode(
+            val BARCODES = listOf(Barcode(
                 rawValue = "1234567890",
                 displayValue = "1234567890",
                 format = 1,
                 valueType = 1,
-            )
+            ))
 
             fun testFrame(beforeCrop: () -> Unit = {}): CameraFrame = object : CameraFrame {
                 override val width = 720
@@ -552,7 +552,7 @@ internal class ScannerTest {
                 val change = f.calls.async { f.scanner.setZoomRatio(3F) }
                 f.emitFrame()
                 f.drain()
-                assertEquals(listOf(42 to BARCODE), f.results)
+                assertEquals(listOf(42 to BARCODES), f.results)
                 zoom.complete(Unit)
                 change.await()
                 f.scanner.setTorch(true)
@@ -668,7 +668,7 @@ internal class ScannerTest {
                 f.emitFrame()
                 f.drain()
 
-                assertEquals(listOf(42 to BARCODE), f.results)
+                assertEquals(listOf(42 to BARCODES), f.results)
                 verify(f.analyzer).analyze(anyValue(), anyValue(), anyValue())
             } finally { f.close() }
         }
@@ -940,7 +940,7 @@ internal class ScannerTest {
                 assertTrue(f.results.isEmpty())
                 f.emitFrame()
                 f.drain()
-                assertEquals(listOf(42 to BARCODE), f.results)
+                assertEquals(listOf(42 to BARCODES), f.results)
             } finally { f.close() }
         }
 
@@ -958,7 +958,7 @@ internal class ScannerTest {
                 assertEquals(42, f.scanner.viewId)
                 f.emitFrame()
                 f.drain()
-                assertEquals(listOf(42 to BARCODE), f.results)
+                assertEquals(listOf(42 to BARCODES), f.results)
             } finally { f.close() }
         }
 
@@ -1000,7 +1000,7 @@ internal class ScannerTest {
                 assertTrue(f.cameraTorch)
                 f.emitFrame()
                 f.drain()
-                assertEquals(listOf(42 to BARCODE), f.results)
+                assertEquals(listOf(42 to BARCODES), f.results)
             } finally { f.close() }
         }
 
@@ -1020,7 +1020,7 @@ internal class ScannerTest {
                 verify(f.camera).setZoomRatio(2F)
                 f.emitFrame()
                 f.drain()
-                assertEquals(listOf(42 to BARCODE), f.results)
+                assertEquals(listOf(42 to BARCODES), f.results)
             } finally { f.close() }
         }
 
@@ -1043,7 +1043,7 @@ internal class ScannerTest {
                 assertTrue(f.cameraTorch)
                 f.emitFrame()
                 f.drain()
-                assertEquals(listOf(42 to BARCODE), f.results)
+                assertEquals(listOf(42 to BARCODES), f.results)
             } finally { f.close() }
         }
 
@@ -1119,7 +1119,7 @@ internal class ScannerTest {
                 assertTrue(f.results.isEmpty())
                 f.emitFrame()
                 f.drain()
-                assertEquals(listOf(42 to BARCODE), f.results)
+                assertEquals(listOf(42 to BARCODES), f.results)
             } finally { f.close() }
         }
 
@@ -1368,7 +1368,7 @@ internal class ScannerTest {
             val timers = mutableListOf<Runnable>()
             val delays = mutableListOf<Long>()
             val zoom = ArrayDeque<Deferred<Unit>>()
-            val results = mutableListOf<Pair<Int, Barcode>>()
+            val results = mutableListOf<Pair<Int, List<Barcode>>>()
             val released = mutableListOf<Throwable>()
             var onFrame: OnCameraFrame? = null
             lateinit var availability: (CameraAvailability) -> Unit
@@ -1417,7 +1417,7 @@ internal class ScannerTest {
                     }
                     readiness
                 }.`when`(camera).bind(anyValue(), anyValue(), anyValue(), anyValue())
-                doReturn(BARCODE).`when`(analyzer).analyze(anyValue(), anyValue(), anyValue())
+                doReturn(BARCODES).`when`(analyzer).analyze(anyValue(), anyValue(), anyValue())
 
                 scanner = Scanner(camera, analyzer, handler, { _, cause -> released += cause },
                     { id, barcode -> results += id to barcode }, scannerScope)
@@ -1451,7 +1451,7 @@ internal class ScannerTest {
         }
 
         private companion object {
-            val BARCODE = Barcode("value", "value", 1, 1)
+            val BARCODES = listOf(Barcode("value", "value", 1, 1))
             fun <T> anyValue(): T = any<T>()
         }
     }
@@ -1643,7 +1643,7 @@ internal class ScannerTest {
             doAnswer {
                 started.countDown()
                 assertTrue(finish.await(1, TimeUnit.SECONDS))
-                BARCODE
+                BARCODES
             }.`when`(f.analyzer).analyze(equalTo(f.frame), equalTo(BOUNDS), anyValue())
             try {
                 val work = executor.submit { f.emitFrame() }
@@ -1686,7 +1686,7 @@ internal class ScannerTest {
                 doReturn(kotlinx.coroutines.CompletableDeferred(Unit)).`when`(camera).setTorch(org.mockito.ArgumentMatchers.anyBoolean())
                 scanner = scannerForTest(camera, analyzer, view)
                 doReturn(BOUNDS).`when`(frame).cropRect
-                doReturn(BARCODE).`when`(analyzer).analyze(equalTo(frame), equalTo(BOUNDS), anyValue())
+                doReturn(BARCODES).`when`(analyzer).analyze(equalTo(frame), equalTo(BOUNDS), anyValue())
                 doAnswer { onFrame = it.getArgument(0); null }.`when`(camera).setFrameReceiver(org.mockito.ArgumentMatchers.any())
                 doAnswer {
                     bindCount++
@@ -1706,7 +1706,7 @@ internal class ScannerTest {
 
         private companion object {
             val BOUNDS = Rect(0, 0, 100, 100)
-            val BARCODE = Barcode("value", "value", 1, 1)
+            val BARCODES = listOf(Barcode("value", "value", 1, 1))
             fun <T> anyValue(): T = any<T>()
             fun <T> equalTo(value: T): T = eq(value) ?: value
         }

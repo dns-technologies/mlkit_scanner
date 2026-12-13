@@ -50,8 +50,10 @@ final class MlKitChannel {
           // Malformed native events cannot mutate preview state.
         }
       } else if (call.method == 'onScanResult') {
-        final event = _decodeClientEvent(call.arguments, 'barcode', (value) => Barcode.fromJson(Map<String, dynamic>.from(value as Map)));
-        if (event != null) _scanResultStreamController.add(event);
+        final event = _decodeClientEvent(call.arguments, 'barcodes', (value) {
+          return List<Barcode>.unmodifiable((value as List).map((item) => Barcode.fromJson(Map<String, dynamic>.from(item as Map))));
+        });
+        if (event != null && event.value.isNotEmpty) _scanResultStreamController.add(event);
       } else if (call.method == 'changeTorchStateMethod') {
         final event = _decodeClientEvent(call.arguments, 'value', (value) => value as bool);
         if (event != null) _torchToggleStreamController.add(event);
@@ -81,7 +83,7 @@ final class MlKitChannel {
   final MethodChannel _channel = const MethodChannel('mlkit_channel');
 
   /// Broadcast source for barcodes tagged with capture and subscription IDs.
-  final StreamController<ScannerEvent<Barcode>> _scanResultStreamController = StreamController<ScannerEvent<Barcode>>.broadcast();
+  final _scanResultStreamController = StreamController<ScannerEvent<List<Barcode>>>.broadcast();
 
   /// Broadcast source for iOS torch changes tagged with the originating capture.
   final StreamController<ScannerEvent<bool>> _torchToggleStreamController = StreamController<ScannerEvent<bool>>.broadcast();
@@ -101,8 +103,8 @@ final class MlKitChannel {
   /// Preview metadata changes for all live output subscriptions.
   Stream<PreviewEvent> get previewEvents => _previews.stream;
 
-  /// All recognized barcodes, tagged with the native source view.
-  Stream<ScannerEvent<Barcode>> get scanResults => _scanResultStreamController.stream;
+  /// One nonempty list per recognized frame, tagged with the native source view.
+  Stream<ScannerEvent<List<Barcode>>> get scanResults => _scanResultStreamController.stream;
 
   /// All iOS torch changes, tagged with the native source view.
   Stream<ScannerEvent<bool>> get torchToggleStream => _torchToggleStreamController.stream;

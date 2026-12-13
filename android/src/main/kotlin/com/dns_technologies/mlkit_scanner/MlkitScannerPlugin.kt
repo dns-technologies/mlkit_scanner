@@ -391,8 +391,8 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         "cropHeight" to cropRect.height,
     )
 
-    /** Delivers a barcode only to the active capture's enabled scan subscription. */
-    private fun emitResult(viewId: Int, barcode: Barcode) {
+    /** Delivers one frame of barcodes only to the active capture's enabled scan subscription. */
+    private fun emitResult(viewId: Int, barcodes: List<Barcode>) {
         val lease = selected?.takeIf { it.consumer.viewId == viewId } ?: return
         val subscriptionId = lease.activeSubscriptionId ?: return
         channel?.invokeMethod(
@@ -401,7 +401,7 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
                 "viewId" to viewId,
                 "captureId" to lease.id,
                 "subscriptionId" to subscriptionId,
-                "barcode" to barcode.toMap(),
+                "barcodes" to barcodes.map(Barcode::toMap),
             ),
         )
     }

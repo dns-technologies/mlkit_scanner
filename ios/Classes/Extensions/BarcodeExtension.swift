@@ -10,14 +10,17 @@ import MLKitBarcodeScanning
 
 extension Barcode {
 
-    /// Maps an accepted recognition result into backend-independent scanner data.
-    var scannerBarcode: ScannerBarcode {
-        ScannerBarcode(rawValue: rawValue!, displayValue: displayValue,
-            format: format == .all ? 0 : format.rawValue, valueType: valueType.rawValue)
-    }
-
-    /// Creates json for transmission over the platform channel.
-    func toJson() -> [String: Any?] {
-        scannerBarcode.toJson()
+    /// Maps a decoded symbol and normalizes its bounds within the image supplied to ML Kit.
+    func scannerBarcode(in size: CGSize) -> ScannerBarcode? {
+        guard let rawValue = rawValue else { return nil }
+        let bounds: [Double]?
+        if !frame.isEmpty, !frame.isInfinite, size.width > 0, size.height > 0 {
+            bounds = [Double(frame.minX / size.width), Double(frame.minY / size.height),
+                      Double(frame.maxX / size.width), Double(frame.maxY / size.height)]
+        } else {
+            bounds = nil
+        }
+        return ScannerBarcode(rawValue: rawValue, displayValue: displayValue,
+            format: format == .all ? 0 : format.rawValue, valueType: valueType.rawValue, boundingBox: bounds)
     }
 }

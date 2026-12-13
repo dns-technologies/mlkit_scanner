@@ -9,7 +9,12 @@ final class BarcodeExtensionTests: XCTestCase {
     func testToJsonMapsRecognizedBarcodeValuesForThePlatformChannel() throws {
         let barcode = try recognizeQRCode(containing: "mlkit-scanner-test")
 
-        let json = barcode.toJson()
+        let size = CGSize(width: 480, height: 320)
+        let json = try XCTUnwrap(barcode.scannerBarcode(in: size)).toJson()
+        XCTAssertEqual(json["bounding_box"] as? [Double], [
+            Double(barcode.frame.minX / size.width), Double(barcode.frame.minY / size.height),
+            Double(barcode.frame.maxX / size.width), Double(barcode.frame.maxY / size.height)
+        ])
 
         XCTAssertEqual(json["raw_value"] as? String, "mlkit-scanner-test")
         XCTAssertEqual(json["display_value"] as? String, "mlkit-scanner-test")

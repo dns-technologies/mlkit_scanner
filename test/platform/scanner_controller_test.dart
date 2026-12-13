@@ -389,11 +389,11 @@ void main() => group('$BarcodeScannerController', () {
       final torches = <bool>[];
       controller = harness.controller(onScan: scans.add, onTorchChanged: torches.add);
       final barcode = Barcode.fromJson({'raw_value': 'test', 'format': 256, 'value_type': 7});
-      controller.addScanResult(barcode);
+      controller.addScanResult([barcode]);
       controller.addTorchState(true);
       final state = controller.configuration;
       controller.dispose();
-      controller.addScanResult(barcode);
+      controller.addScanResult([barcode]);
       controller.addTorchState(false);
       controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 4, scanEnabled: true));
       controller.setForeground(false);

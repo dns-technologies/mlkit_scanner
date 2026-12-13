@@ -50,11 +50,13 @@ class ScannerCaptureSession {
   bool get _ready => consumer.captureState.value == ScannerCaptureState.ready;
 
   /// Delivers results only to the view and subscription that requested them.
-  void deliverScan(ScannerEvent<Barcode> event) {
+  void deliverScan(ScannerEvent<List<Barcode>> event) {
     if (owns(event) && consumer.isScanning && _subscriptionId != null && event.subscriptionId == _subscriptionId) {
       // A filter change may still be waiting for an earlier native command.
       final formats = consumer.configuration.barcodeFormats;
-      if (formats.isEmpty || formats.contains(event.value.format)) consumer.addScanResult(event.value);
+      final candidates =
+          formats.isEmpty ? event.value : List<Barcode>.unmodifiable(event.value.where((barcode) => formats.contains(barcode.format)));
+      if (candidates.isNotEmpty) consumer.addScanResult(candidates);
     }
   }
 

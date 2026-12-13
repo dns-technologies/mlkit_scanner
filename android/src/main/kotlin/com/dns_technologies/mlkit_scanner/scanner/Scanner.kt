@@ -46,7 +46,7 @@ internal class Scanner(
     /** Called with this scanner and the reason for shutdown after terminal cleanup has been attempted. */
     private val onReleased: (Scanner, Throwable) -> Unit,
     /** Called on the main thread with the selected consumer ID and a recognized barcode. */
-    private val onResult: (Int, Barcode) -> Unit = { _, _ -> },
+    private val onResult: (Int, List<Barcode>) -> Unit = { _, _ -> },
     /** Coroutine scope for camera controls and result delivery until scanner disposal. */
     private val scope: CoroutineScope = createScope(),
     /** Called with this scanner and its new preview metadata, or null metadata when the output is withdrawn. */
@@ -454,9 +454,9 @@ internal class Scanner(
                     mainHandler.asCoroutineDispatcher()
             )
         /** Analysis listener owned exclusively by this scan lifetime. */
-        private val subscription = subscribeToScanResults { barcode ->
+        private val subscription = subscribeToScanResults { barcodes ->
             deliveries.launch {
-                if (scan === this@Scan && viewId == id && camera.isReady) onResult(id, barcode)
+                if (scan === this@Scan && viewId == id && camera.isReady) onResult(id, barcodes)
             }
         }
 
@@ -495,7 +495,7 @@ internal class Scanner(
             analyzerFactory: () -> ImageBarcodeAnalyzer,
             mainHandler: Handler,
             onReleased: (Scanner, Throwable) -> Unit,
-            onResult: (Int, Barcode) -> Unit,
+            onResult: (Int, List<Barcode>) -> Unit,
             onPreviewChanged: (Scanner, CameraPreviewDescription?) -> Unit,
         ): Scanner {
             val camera = cameraFactory()

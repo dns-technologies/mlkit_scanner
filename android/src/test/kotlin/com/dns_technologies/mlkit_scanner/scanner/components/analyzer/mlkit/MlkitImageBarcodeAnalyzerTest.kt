@@ -50,19 +50,19 @@ internal class MlkitImageBarcodeAnalyzerTest {
         }
 
         @Test
-        fun `null raw values are skipped and result traversal stops at first usable barcode`() {
+        fun `all decoded barcodes retain their order and null raw values are skipped`() {
             val missing = mock(MlkitBarcode::class.java)
             val valid = mock(MlkitBarcode::class.java)
             val tail = mock(MlkitBarcode::class.java)
             doReturn(BARCODE_VALUE).`when`(valid).rawValue
-            val analyzer = analyzer(barcodeScanner(listOf(missing, valid, tail)))
+            doReturn("next").`when`(tail).rawValue
+            val analyzer = analyzer(barcodeScanner(listOf(valid, missing, tail)))
 
-            assertEquals(BARCODE_VALUE, analyzer.analyzeOnWorker(FakeFrame(), null)?.rawValue)
-            verify(tail, never()).rawValue
+            assertEquals(listOf(BARCODE_VALUE, "next"), analyzer.analyzeOnWorker(FakeFrame(), null)?.map { it.rawValue })
         }
 
         @Test
-        fun `first UPC-E wholly outside the rotated NV21 crop rejects the frame without using its neighbor`() {
+        fun `UPC-E wholly outside the rotated NV21 crop is skipped without dropping its neighbor`() {
             val outside = upce(AndroidRect(262, -13, 381, -1))
             val neighbor = mock(MlkitBarcode::class.java)
             doReturn("next-symbol").`when`(neighbor).rawValue
@@ -70,8 +70,7 @@ internal class MlkitImageBarcodeAnalyzerTest {
             val crop = Rect(522, 94, 758, 626)
             val frame = FakeFrame(ByteArray(crop.width * crop.height * 3 / 2), width = 1280, height = 720)
 
-            assertNull(analyzer.analyzeOnWorker(frame, crop))
-            verify(neighbor, never()).rawValue
+            assertEquals("next-symbol", analyzer.analyzeOnWorker(frame, crop)?.single()?.rawValue)
         }
 
         @Test
@@ -84,7 +83,7 @@ internal class MlkitImageBarcodeAnalyzerTest {
                 val outside = analyzerWithGeometry(listOf(upce(AndroidRect(6, 1, 7, 3))))
                 fun frame() = FakeFrame(ByteArray(width * height * 3 / 2), width, height, rotation)
 
-                assertEquals("rotation $rotation", BARCODE_VALUE, clipped.analyzeOnWorker(frame(), null)?.rawValue)
+                assertEquals("rotation $rotation", BARCODE_VALUE, clipped.analyzeOnWorker(frame(), null)?.single()?.rawValue)
                 assertNull("rotation $rotation", outside.analyzeOnWorker(frame(), null))
             }
         }
@@ -94,12 +93,12 @@ internal class MlkitImageBarcodeAnalyzerTest {
             for (box in listOf(null, AndroidRect(10, 1, 10, 3), AndroidRect(11, 1, 10, 3))) {
                 val analyzer = analyzerWithGeometry(listOf(upce(box)))
 
-                assertEquals(BARCODE_VALUE, analyzer.analyzeOnWorker(FakeFrame(), null)?.rawValue)
+                assertEquals(BARCODE_VALUE, analyzer.analyzeOnWorker(FakeFrame(), null)?.single()?.rawValue)
             }
         }
 
         @Test
-        fun `undecoded UPC-E is skipped and other formats retain their first usable result`() {
+        fun `undecoded and out of frame UPC-E candidates do not exclude a decoded EAN`() {
             val outside = AndroidRect(10, 1, 11, 3)
             val withoutRaw = upce(outside, rawValue = null)
             val ean = mock(MlkitBarcode::class.java).also {
@@ -112,10 +111,9 @@ internal class MlkitImageBarcodeAnalyzerTest {
 
             val result = analyzer.analyzeOnWorker(FakeFrame(), null)
 
-            assertEquals(MlkitBarcode.FORMAT_EAN_13, result?.format)
+            assertEquals(MlkitBarcode.FORMAT_EAN_13, result?.single()?.format)
             verify(withoutRaw, never()).boundingBox
-            verify(ean, never()).boundingBox
-            verify(tail, never()).rawValue
+            assertEquals(listOf(10.0 / 6, 1.0 / 8, 11.0 / 6, 3.0 / 8), result?.single()?.toMap()?.get("bounding_box"))
         }
 
         @Test
@@ -132,8 +130,8 @@ internal class MlkitImageBarcodeAnalyzerTest {
             val analyzer = analyzer(barcodeScanner(listOf(barcode)))
 
             val result = analyzer.analyzeOnWorker(FakeFrame(), null)
-            assertEquals("", result?.rawValue)
-            assertNull(result?.displayValue)
+            assertEquals("", result?.single()?.rawValue)
+            assertNull(result?.single()?.displayValue)
         }
 
         @Test
@@ -255,7 +253,7 @@ internal class MlkitImageBarcodeAnalyzerTest {
                     "format" to MlkitBarcode.FORMAT_QR_CODE,
                     "value_type" to MlkitBarcode.TYPE_URL,
                 ),
-                result?.toMap(),
+                result?.single()?.toMap(),
             )
         }
 
@@ -269,8 +267,8 @@ internal class MlkitImageBarcodeAnalyzerTest {
 
             val result = analyzer.analyzeOnWorker(FakeFrame(), null)
 
-            assertEquals(UNKNOWN_FORMAT_CODE, result?.toMap()?.get("format"))
-            assertEquals(null, result?.toMap()?.get("display_value"))
+            assertEquals(UNKNOWN_FORMAT_CODE, result?.single()?.toMap()?.get("format"))
+            assertEquals(null, result?.single()?.toMap()?.get("display_value"))
         }
 
         @Test
@@ -324,10 +322,10 @@ internal class MlkitImageBarcodeAnalyzerTest {
             verify(scanner).close()
         }
 
-        private fun MlkitImageBarcodeAnalyzer.analyzeOnWorker(frame: CameraFrame, crop: Rect?): Barcode? {
+        private fun MlkitImageBarcodeAnalyzer.analyzeOnWorker(frame: CameraFrame, crop: Rect?): List<Barcode>? {
             val executor = Executors.newSingleThreadExecutor()
             return try {
-                executor.submit<Barcode?> { analyze(frame, crop) }.get(5, TimeUnit.SECONDS)
+                executor.submit<List<Barcode>?> { analyze(frame, crop) }.get(5, TimeUnit.SECONDS)
             } finally {
                 executor.shutdownNow()
             }

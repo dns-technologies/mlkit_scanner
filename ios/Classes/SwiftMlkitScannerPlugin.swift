@@ -23,11 +23,12 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
 
     /// Scanner shared across captures, with events scoped to the current owner.
     private lazy var scanner = Scanner(
-        onScanResult: { [weak self] viewId, barcode in
+        onScanResult: { [weak self] viewId, barcodes in
             guard let self = self, let lease = self.selected, lease.viewId == viewId,
                   let subscriptionId = lease.activeSubscriptionId else { return }
             self.channel.invokeMethod("onScanResult", arguments: [
-                "viewId": viewId, "captureId": lease.id, "subscriptionId": subscriptionId, "barcode": barcode.toJson()])
+                "viewId": viewId, "captureId": lease.id, "subscriptionId": subscriptionId,
+                "barcodes": barcodes.map { $0.toJson() }])
         }, onTorchChanged: { [weak self] viewId, enabled in
             guard let self = self, let lease = self.selected, lease.viewId == viewId else { return }
             self.channel.invokeMethod("changeTorchStateMethod",

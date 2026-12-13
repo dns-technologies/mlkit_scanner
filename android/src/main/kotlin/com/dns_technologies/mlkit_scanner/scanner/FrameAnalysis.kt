@@ -98,7 +98,7 @@ internal class FrameAnalysis(
     }
 
     /** Delivers results to active listeners while recognition remains enabled. */
-    private fun emitScanResult(result: Barcode, activeScan: Job) =
+    private fun emitScanResult(result: List<Barcode>, activeScan: Job) =
         synchronized(scanJobLock) {
             // A listener can synchronously pause/restart scanning or cancel another subscription.
             // Snapshot iteration tolerates those edits; recheck eligibility before each delivery.
@@ -125,7 +125,7 @@ internal class FrameAnalysis(
 }
 
 /** Receives decoded results synchronously on the analysis thread. */
-typealias OnScanResultListener = (result: Barcode) -> Unit
+typealias OnScanResultListener = (result: List<Barcode>) -> Unit
 
 /** Handle used to stop receiving scanner results. */
 class ScanResultSubscription internal constructor(onCancel: () -> Unit) {

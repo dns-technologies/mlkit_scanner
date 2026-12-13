@@ -37,7 +37,7 @@ final class ScannerTests: XCTestCase {
         init(formats: Int) { barcodeFormats = formats }
         func setDelay(delay: Int) { self.delay = delay }
         func updateCropRect(cropRect: CropRect) { cropUpdates.append(cropRect) }
-        func subscribe(_ onResult: @escaping (ScannerBarcode) -> Void) -> ScanResultSubscription {
+        func subscribe(_ onResult: @escaping ([ScannerBarcode]) -> Void) -> ScanResultSubscription {
             unsubscribe()
             let listener = ScanResultSubscription(onResult)
             subscription = listener
@@ -395,16 +395,16 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(f.analyzer.cropUpdates.count, 1)
         let old = try XCTUnwrap(f.analyzer.subscription)
         let barcode = ScannerBarcode(rawValue: "test", displayValue: nil, format: 256, valueType: 7)
-        old.deliver(barcode)
+        old.deliver([barcode])
         XCTAssertEqual(f.resultOwners, [1])
 
         try f.capture(2)
         XCTAssertNil(f.camera.recognitionHandler)
         XCTAssertEqual(f.analyzer.cropUpdates.count, 2)
         try f.runtime.startScan(delay: 500)
-        old.deliver(barcode)
+        old.deliver([barcode])
         XCTAssertEqual(f.resultOwners, [1])
-        f.analyzer.subscription?.deliver(barcode)
+        f.analyzer.subscription?.deliver([barcode])
         XCTAssertEqual(f.resultOwners, [1, 2])
         XCTAssertEqual(f.analyzerAllocations, 1)
         XCTAssertEqual(f.analyzer.delay, 500)
@@ -446,7 +446,7 @@ final class ScannerTests: XCTestCase {
 
         f.notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         f.notifications.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-        previous.deliver(barcode)
+        previous.deliver([barcode])
         try f.runtime.startScan(delay: 0)
 
         XCTAssertEqual(f.camera.pauses, 1)
@@ -457,7 +457,7 @@ final class ScannerTests: XCTestCase {
 
         try f.capture(1)
         try f.runtime.startScan(delay: 0)
-        f.analyzer.subscription?.deliver(barcode)
+        f.analyzer.subscription?.deliver([barcode])
 
         XCTAssertEqual(f.resultOwners, [1])
         XCTAssertEqual(f.allocations, 1)
@@ -519,7 +519,7 @@ final class ScannerTests: XCTestCase {
 
         f.runtime.release()
         f.runtime.release()
-        previous.deliver(ScannerBarcode(rawValue: "late", displayValue: nil, format: 256, valueType: 7))
+        previous.deliver([ScannerBarcode(rawValue: "late", displayValue: nil, format: 256, valueType: 7)])
         f.notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         f.runtime.captureCamera(viewId: 2, configuration: try config()) { replies.append($0) }
         try f.runtime.startScan(delay: 0)

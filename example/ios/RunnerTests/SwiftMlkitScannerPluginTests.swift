@@ -93,28 +93,34 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         let camera = PluginTestCamera()
         let analyzer = PluginTestAnalyzer()
         var owners: [Int64] = []
+        var frames: [[String]] = []
         let plugin = makePlugin(RecordingTextureRegistry(), camera: camera, analyzer: analyzer,
-            onScanResult: { owner, _ in owners.append(owner) })
+            onScanResult: { owner, barcodes in
+                owners.append(owner)
+                frames.append(barcodes.map { $0.rawValue })
+            })
         defer { _ = call(plugin, "disposeScanner") }
         let capture = capture(plugin, viewId: 1)
         XCTAssertNil(call(plugin, "startScan", ["captureId": capture, "subscriptionId": "first", "delay": 0]))
         let previous = try XCTUnwrap(analyzer.subscription)
         let barcode = ScannerBarcode(rawValue: "test", displayValue: nil, format: 256, valueType: 7)
-        previous.deliver(barcode)
+        previous.deliver([barcode])
 
         XCTAssertNil(call(plugin, "cancelScan", ["captureId": capture]))
         XCTAssertNil(analyzer.subscription)
         XCTAssertNil(camera.recognitionHandler)
-        previous.deliver(barcode)
+        previous.deliver([barcode])
         XCTAssertEqual(owners, [1])
 
         XCTAssertNil(call(plugin, "startScan", ["captureId": capture, "subscriptionId": "second", "delay": 0]))
         let current = try XCTUnwrap(analyzer.subscription)
         XCTAssertFalse(current === previous)
-        previous.deliver(barcode)
-        current.deliver(barcode)
+        previous.deliver([barcode])
+        let neighbor = ScannerBarcode(rawValue: "next", displayValue: nil, format: 32, valueType: 5)
+        current.deliver([barcode, neighbor])
 
         XCTAssertEqual(owners, [1, 1])
+        XCTAssertEqual(frames, [["test"], ["test", "next"]])
         XCTAssertEqual(camera.initializations, 1)
         XCTAssertNotNil(camera.recognitionHandler)
     }
@@ -141,7 +147,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
             XCTAssertEqual((call(plugin, "startScan", values) as? FlutterError)?.code, MlKitPluginError.invalidArguments.rawValue)
             XCTAssertTrue(analyzer.subscription === active)
         }
-        active.deliver(ScannerBarcode(rawValue: "test", displayValue: nil, format: 256, valueType: 7))
+        active.deliver([ScannerBarcode(rawValue: "test", displayValue: nil, format: 256, valueType: 7)])
 
         XCTAssertEqual(resultCount, 1)
     }
@@ -253,8 +259,8 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         XCTAssertNil(call(plugin, "startScan", ["captureId": capture, "subscriptionId": "second", "delay": 0]))
         let current = try XCTUnwrap(analyzer.subscription)
         let barcode = ScannerBarcode(rawValue: "test", displayValue: nil, format: 256, valueType: 7)
-        previous.deliver(barcode)
-        current.deliver(barcode)
+        previous.deliver([barcode])
+        current.deliver([barcode])
 
         XCTAssertEqual(resultCount, 1)
         XCTAssertFalse(current === previous)
@@ -435,7 +441,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
 
     private func makePlugin(_ registry: FlutterTextureRegistry, messenger: TestBinaryMessenger = TestBinaryMessenger(),
                             camera: PluginTestCamera = PluginTestCamera(), analyzer: PluginTestAnalyzer = PluginTestAnalyzer(),
-                            onScanResult: @escaping (Int64, ScannerBarcode) -> Void = { _, _ in }) -> SwiftMlkitScannerPlugin {
+                            onScanResult: @escaping (Int64, [ScannerBarcode]) -> Void = { _, _ in }) -> SwiftMlkitScannerPlugin {
         let scanner = mlkit_scanner.Scanner(onScanResult: onScanResult, onTorchChanged: { _, _ in },
             onPreviewChanged: { _ in }, cameraFactory: { camera }, analyzerFactory: { formats in
                 analyzer.barcodeFormats = formats
@@ -502,7 +508,7 @@ private final class PluginTestAnalyzer: BarcodeAnalyzing {
 
     func setDelay(delay: Int) { delays.append(delay) }
     func updateCropRect(cropRect: CropRect) {}
-    func subscribe(_ onResult: @escaping (ScannerBarcode) -> Void) -> ScanResultSubscription {
+    func subscribe(_ onResult: @escaping ([ScannerBarcode]) -> Void) -> ScanResultSubscription {
         unsubscribe()
         let result = ScanResultSubscription(onResult)
         subscription = result

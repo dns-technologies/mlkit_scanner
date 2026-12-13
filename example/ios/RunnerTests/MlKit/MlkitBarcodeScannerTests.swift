@@ -10,14 +10,14 @@ final class MlkitBarcodeScannerTests: XCTestCase {
     func testProcessVideoOutputRecognizesBarcodeForItsSubscription() throws {
         let scanner = MlkitBarcodeScanner(delay: 0, cropRect: nil, barcodeFormats: 256 | 32)
         XCTAssertEqual(scanner.barcodeFormats, 256 | 32)
-        var barcode: ScannerBarcode?
+        var barcodes: [ScannerBarcode] = []
         scanner.setDelay(delay: 0)
         scanner.updateCropRect(cropRect: try CropRect(arguments: [:]))
         let sampleBuffer = try makeSampleBuffer(
             from: qrCodeImage(containing: "mlkit-scanner-test")
         )
         let expectation = expectation(description: "scanner result")
-        _ = scanner.subscribe { barcode = $0; expectation.fulfill() }
+        _ = scanner.subscribe { barcodes = $0; expectation.fulfill() }
 
         scanner.processVideoOutput(
             sampleBuffer: sampleBuffer,
@@ -25,7 +25,8 @@ final class MlkitBarcodeScannerTests: XCTestCase {
         )
 
         wait(for: [expectation], timeout: 5)
-        XCTAssertEqual(barcode?.rawValue, "mlkit-scanner-test")
+        XCTAssertEqual(barcodes.map { $0.rawValue }, ["mlkit-scanner-test"])
+        XCTAssertNotNil(barcodes.first?.boundingBox)
         scanner.unsubscribe()
     }
 
@@ -35,16 +36,16 @@ final class MlkitBarcodeScannerTests: XCTestCase {
         var currentResults = 0
         let previous = scanner.subscribe { _ in previousResults += 1 }
         let barcode = ScannerBarcode(rawValue: "test", displayValue: nil, format: 256, valueType: 7)
-        previous.deliver(barcode)
+        previous.deliver([barcode])
 
         let current = scanner.subscribe { _ in currentResults += 1 }
-        previous.deliver(barcode)
-        current.deliver(barcode)
+        previous.deliver([barcode])
+        current.deliver([barcode])
 
         XCTAssertEqual(previousResults, 1)
         XCTAssertEqual(currentResults, 1)
         scanner.unsubscribe()
-        current.deliver(barcode)
+        current.deliver([barcode])
 
         XCTAssertEqual(currentResults, 1)
     }
@@ -61,7 +62,7 @@ final class MlkitBarcodeScannerTests: XCTestCase {
         let currentResult = expectation(description: "replacement subscription result")
         var rawValue: String?
         let current = scanner.subscribe {
-            rawValue = $0.rawValue
+            rawValue = $0.first?.rawValue
             currentResult.fulfill()
         }
         scanner.input(for: current).processVideoOutput(sampleBuffer: sampleBuffer, viewport: viewport)
@@ -80,7 +81,7 @@ final class MlkitBarcodeScannerTests: XCTestCase {
         let currentResult = expectation(description: "current subscription result")
         var rawValue: String?
         let current = scanner.subscribe {
-            rawValue = $0.rawValue
+            rawValue = $0.first?.rawValue
             currentResult.fulfill()
         }
 

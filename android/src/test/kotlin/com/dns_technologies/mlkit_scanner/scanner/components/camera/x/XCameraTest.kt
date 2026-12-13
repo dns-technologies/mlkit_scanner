@@ -984,14 +984,14 @@ internal class XCameraTest {
 
         @Test
         fun `queued image from cleared analyzer cannot consume resumed scan's first recognition`() = withCameraFixture { f ->
-            val barcode = Barcode("active", null, 1, 1)
+            val barcodes = listOf(Barcode("active", null, 1, 1))
             val analyzer = object : ImageBarcodeAnalyzer({ 0L }) {
-                override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): Barcode = barcode
+                override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode> = barcodes
 
                 override fun disposeAnalyzer() = Unit
             }
             val scanner = scannerForTest(f.camera, analyzer)
-            val results = mutableListOf<Barcode>()
+            val results = mutableListOf<List<Barcode>>()
             scanner.subscribeToScanResults(results::add)
             try {
                 f.start()
@@ -1008,7 +1008,7 @@ internal class XCameraTest {
                 verify(stale, never()).imageInfo
                 verify(stale).close()
                 f.analyzer().analyze(fresh)
-                assertEquals(listOf(barcode), results)
+                assertEquals(listOf(barcodes), results)
                 verify(fresh).close()
                 assertEquals(1, f.groups.size)
             } finally {

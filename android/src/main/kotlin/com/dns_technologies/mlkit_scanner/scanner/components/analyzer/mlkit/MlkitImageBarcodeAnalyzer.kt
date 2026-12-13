@@ -16,7 +16,7 @@ import com.google.mlkit.vision.barcode.common.Barcode as MlkitBarcode
 import com.google.mlkit.vision.common.InputImage
 
 /**
- * Recognizes the first barcode with a raw value using ML Kit and a borrowed NV21 buffer. The worker
+ * Recognizes all barcodes with raw values using ML Kit and a borrowed NV21 buffer. The worker
  * stays inside the frame's buffer scope until the asynchronous task has finished.
  */
 class MlkitImageBarcodeAnalyzer
@@ -44,7 +44,7 @@ internal constructor(
         )
 
     @WorkerThread
-    override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): Barcode? {
+    override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode>? {
         check(Looper.myLooper() != Looper.getMainLooper()) {
             "ML Kit analysis requires a worker thread"
         }
@@ -71,7 +71,7 @@ internal constructor(
     }
 
     /** Recognizes barcodes synchronously and keeps borrowed image data valid until ML Kit finishes, even after interruption. */
-    private fun analyzeImage(image: InputImage): Barcode? {
+    private fun analyzeImage(image: InputImage): List<Barcode>? {
         var interrupted = false
         try {
             val task = scannerFor(barcodeFormats).process(image)
@@ -79,12 +79,7 @@ internal constructor(
                 try {
                     val barcodes = Tasks.await(task)
                     if (interrupted || Thread.currentThread().isInterrupted) return null
-                    return barcodes.firstNotNullOfOrNull { barcode ->
-                        val result = barcode.toScannerBarcode() ?: return@firstNotNullOfOrNull null
-                        // A wholly outside UPC-E can be an SDK false positive, so treat the frame as a miss
-                        if (result.format == MlkitBarcode.FORMAT_UPC_E && barcode.isWhollyOutside(image)) return null
-                        result
-                    }
+                    return barcodes.mapNotNull { it.toScannerBarcode(image) }
                 } catch (_: InterruptedException) {
                     // Interrupting await does not stop ML Kit from reading the borrowed bytes.
                     // Finish this same task before releasing its buffer or closing the scanner.
@@ -99,29 +94,27 @@ internal constructor(
         }
     }
 
-    /** Returns true only when a valid bounding box lies entirely outside the upright image. */
-    private fun MlkitBarcode.isWhollyOutside(image: InputImage): Boolean {
-        val box = boundingBox ?: return false
-        if (box.isEmpty || image.width <= 0 || image.height <= 0) return false
-        // ML Kit boxes use upright coordinates, while InputImage dimensions describe the packed input
-        val swapAxes = when (image.rotationDegrees) {
-            0, 180 -> false
-            90, 270 -> true
-            else -> return false
-        }
-        val width = if (swapAxes) image.height else image.width
-        val height = if (swapAxes) image.width else image.height
-        return box.right <= 0 || box.bottom <= 0 || box.left >= width || box.top >= height
-    }
-
     /** Maps the recognition result at the adapter boundary without leaking backend types. */
-    private fun MlkitBarcode.toScannerBarcode(): Barcode? {
+    private fun MlkitBarcode.toScannerBarcode(image: InputImage): Barcode? {
         val rawValue = rawValue ?: return null
+        // ML Kit boxes use upright coordinates, while InputImage describes the packed crop.
+        val swapAxes = image.rotationDegrees == 90 || image.rotationDegrees == 270
+        val width = (if (swapAxes) image.height else image.width).toDouble()
+        val height = (if (swapAxes) image.width else image.height).toDouble()
+        val box = boundingBox
+        val bounds = if (box != null && !box.isEmpty && width > 0 && height > 0) {
+            // Drop an out-of-frame UPC-E false positive without losing its neighbors.
+            if (format == MlkitBarcode.FORMAT_UPC_E &&
+                (box.right <= 0 || box.bottom <= 0 || box.left >= width || box.top >= height)
+            ) return null
+            listOf(box.left / width, box.top / height, box.right / width, box.bottom / height)
+        } else null
         return Barcode(
             rawValue = rawValue,
             displayValue = displayValue,
             format = if (format == MlkitBarcode.FORMAT_UNKNOWN) UNKNOWN_FORMAT_CODE else format,
             valueType = valueType,
+            boundingBox = bounds,
         )
     }
 

@@ -25,10 +25,10 @@ internal class ImageBarcodeAnalyzerTest {
             analyzer.dispose()
             assertEquals(0, analyzer.disposeCalls.get())
             assertNull(analyzer.analyze(TEST_FRAME, null))
-            TEST_BARCODE
+            TEST_BARCODES
         }
 
-        assertSame(TEST_BARCODE, analyzer.analyze(TEST_FRAME, null))
+        assertSame(TEST_BARCODES, analyzer.analyze(TEST_FRAME, null))
         assertEquals(1, analyzer.disposeCalls.get())
         analyzer.dispose()
         assertEquals(1, analyzer.disposeCalls.get())
@@ -62,9 +62,9 @@ internal class ImageBarcodeAnalyzerTest {
                 val barrier = CyclicBarrier(2)
                 val analyzer = TestAnalyzer {
                     barrier.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                    TEST_BARCODE
+                    TEST_BARCODES
                 }
-                val analysis = executor.submit<Barcode?> { analyzer.analyze(TEST_FRAME, null) }
+                val analysis = executor.submit<List<Barcode>?> { analyzer.analyze(TEST_FRAME, null) }
                 val disposal = executor.submit {
                     barrier.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     analyzer.dispose()
@@ -114,10 +114,10 @@ internal class ImageBarcodeAnalyzerTest {
         val analyzer = TestAnalyzer(currentTimeMs = {
             if (reads++ == 0) throw failure
             0L
-        }) { TEST_BARCODE }
+        }) { TEST_BARCODES }
 
         assertSame(failure, runCatching { analyzer.analyze(TEST_FRAME, null) }.exceptionOrNull())
-        assertSame(TEST_BARCODE, analyzer.analyze(TEST_FRAME, null))
+        assertSame(TEST_BARCODES, analyzer.analyze(TEST_FRAME, null))
         assertEquals(1, analyzer.analysisCalls.get())
         analyzer.dispose()
         assertEquals(1, analyzer.disposeCalls.get())
@@ -131,7 +131,7 @@ internal class ImageBarcodeAnalyzerTest {
             if (reads++ == 1) throw failure
             0L
         }) {
-            TEST_BARCODE
+            TEST_BARCODES
         }
 
         assertSame(failure, runCatching { analyzer.analyze(TEST_FRAME, null) }.exceptionOrNull())
@@ -152,15 +152,15 @@ internal class ImageBarcodeAnalyzerTest {
             override fun close() = error("Base analyzer must not close a borrowed frame")
         }
         val analyzer = object : ImageBarcodeAnalyzer({ 0L }) {
-            override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): Barcode {
+            override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode> {
                 assertSame(borrowedFrame, frame)
                 assertSame(crop, cropRect)
-                return TEST_BARCODE
+                return TEST_BARCODES
             }
             override fun disposeAnalyzer() = Unit
         }
 
-        assertSame(TEST_BARCODE, analyzer.analyze(borrowedFrame, crop))
+        assertSame(TEST_BARCODES, analyzer.analyze(borrowedFrame, crop))
         analyzer.dispose()
     }
 
@@ -178,7 +178,7 @@ internal class ImageBarcodeAnalyzerTest {
         val executor = Executors.newSingleThreadExecutor()
 
         try {
-            val firstAnalysis = executor.submit<Barcode?> { analyzer.analyze(TEST_FRAME, null) }
+            val firstAnalysis = executor.submit<List<Barcode>?> { analyzer.analyze(TEST_FRAME, null) }
             assertTrue(analysisStarted.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
             assertNull(analyzer.analyze(TEST_FRAME, null))
@@ -206,7 +206,7 @@ internal class ImageBarcodeAnalyzerTest {
         val executor = Executors.newFixedThreadPool(2)
 
         try {
-            val analysis = executor.submit<Barcode?> { analyzer.analyze(TEST_FRAME, null) }
+            val analysis = executor.submit<List<Barcode>?> { analyzer.analyze(TEST_FRAME, null) }
             assertTrue(analysisStarted.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
             val disposalStarted = CountDownLatch(1)
@@ -239,14 +239,14 @@ internal class ImageBarcodeAnalyzerTest {
             analysis = {
                 analysisStarted.countDown()
                 allowAnalysisToFinish.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                TEST_BARCODE
+                TEST_BARCODES
             },
         )
         val executor = Executors.newFixedThreadPool(2)
 
         try {
             analyzer.updatePeriod(100)
-            val analysis = executor.submit<Barcode?> { analyzer.analyze(TEST_FRAME, null) }
+            val analysis = executor.submit<List<Barcode>?> { analyzer.analyze(TEST_FRAME, null) }
             assertTrue(analysisStarted.await(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
             val periodUpdate = executor.submit { analyzer.updatePeriod(250) }
@@ -281,7 +281,7 @@ internal class ImageBarcodeAnalyzerTest {
     @Test
     fun `configured period is applied only after recognized barcode`() {
         val clock = MutableClock()
-        val analyzer = TestAnalyzer(clock = clock) { TEST_BARCODE }
+        val analyzer = TestAnalyzer(clock = clock) { TEST_BARCODES }
         analyzer.updatePeriod(100)
 
         analyzer.analyze(TEST_FRAME, null)
@@ -296,7 +296,7 @@ internal class ImageBarcodeAnalyzerTest {
 
     @Test
     fun `zero successful recognition period accepts the next frame`() {
-        val analyzer = TestAnalyzer(analysis = { TEST_BARCODE })
+        val analyzer = TestAnalyzer(analysis = { TEST_BARCODES })
 
         repeat(2) { analyzer.analyze(TEST_FRAME, null) }
 
@@ -433,7 +433,7 @@ internal class ImageBarcodeAnalyzerTest {
     fun `successful early retry starts the configured success cooldown`() {
         val clock = MutableClock()
         var barcode = false
-        val analyzer = TestAnalyzer(clock) { if (barcode) TEST_BARCODE else null }
+        val analyzer = TestAnalyzer(clock) { if (barcode) TEST_BARCODES else null }
         val frame = SceneFrame()
         analyzer.updatePeriod(2_000)
 
@@ -441,7 +441,7 @@ internal class ImageBarcodeAnalyzerTest {
         barcode = true
         frame.changedCells = 4
         clock.timeMs = 200
-        assertEquals(TEST_BARCODE, analyzer.analyze(frame, SCENE_ROI))
+        assertEquals(TEST_BARCODES, analyzer.analyze(frame, SCENE_ROI))
 
         clock.timeMs = 1_000
         analyzer.analyze(frame, SCENE_ROI)
@@ -476,7 +476,7 @@ internal class ImageBarcodeAnalyzerTest {
     @Test
     fun `successful result disables scene probes for its full period`() {
         val clock = MutableClock()
-        val analyzer = TestAnalyzer(clock) { TEST_BARCODE }
+        val analyzer = TestAnalyzer(clock) { TEST_BARCODES }
         val frame = SceneFrame()
         analyzer.updatePeriod(2_000)
 
@@ -582,13 +582,13 @@ internal class ImageBarcodeAnalyzerTest {
         clock: MutableClock = MutableClock(),
         currentTimeMs: () -> Long = clock::read,
         private val onDispose: () -> Unit = {},
-        private val analysis: () -> Barcode? = { null },
+        private val analysis: () -> List<Barcode>? = { null },
     ) : ImageBarcodeAnalyzer(currentTimeMs = currentTimeMs) {
         val analysisCalls = AtomicInteger()
         val disposeCalls = AtomicInteger()
         val resourcesDisposed = CountDownLatch(1)
 
-        override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): Barcode? {
+        override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode>? {
             analysisCalls.incrementAndGet()
             return analysis()
         }
@@ -610,12 +610,12 @@ internal class ImageBarcodeAnalyzerTest {
         const val SHORT_WAIT_MS = 100L
         const val FAILED_ANALYSIS_INTERVAL_MS = 1_000L
 
-        val TEST_BARCODE = Barcode(
+        val TEST_BARCODES = listOf(Barcode(
             rawValue = "barcode",
             displayValue = "barcode",
             format = 1,
             valueType = 1,
-        )
+        ))
 
         val TEST_FRAME = object : CameraFrame {
             override val width = 2

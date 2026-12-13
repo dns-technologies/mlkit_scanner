@@ -58,8 +58,8 @@ abstract interface class ScannerConsumer {
   /// Updates this consumer's ownership and control readiness.
   void setCaptureState(ScannerCaptureState state);
 
-  /// Delivers a barcode from the active recognition subscription.
-  void addScanResult(Barcode barcode);
+  /// Delivers the eligible barcodes from one frame of the active subscription.
+  void addScanResult(List<Barcode> barcodes);
 
   /// Delivers a native torch change without changing desired settings.
   void addTorchState(bool enabled);

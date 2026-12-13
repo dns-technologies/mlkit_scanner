@@ -76,7 +76,7 @@ class RuntimeHarness {
   }
 
   BarcodeScannerController controller({bool scanning = false, ValueChanged<Barcode>? onScan, ValueChanged<bool>? onTorchChanged}) {
-    final controller = BarcodeScannerController(onScan: onScan, onTorchChanged: onTorchChanged);
+    final controller = BarcodeScannerController(onScan: (barcodes) => onScan?.call(barcodes.single), onTorchChanged: onTorchChanged);
     controllers.add(controller);
     controller.applyConfiguration(ScannerConfiguration(scanEnabled: scanning));
     controller.initialize(runtime: runtime);
@@ -90,16 +90,27 @@ class RuntimeHarness {
   }
 
   Future<void> event(int viewId, String value, {String? captureId, String? subscriptionId}) async {
+    await frame(
+      viewId,
+      [
+        {'raw_value': value, 'format': 256, 'value_type': 7},
+      ],
+      captureId: captureId,
+      subscriptionId: subscriptionId,
+    );
+    await send(MethodCall('changeTorchStateMethod', {'viewId': viewId, 'captureId': captureId ?? leases[viewId], 'value': true}));
+  }
+
+  Future<void> frame(int viewId, List<Map<String, Object?>> barcodes, {String? captureId, String? subscriptionId}) async {
     final lease = captureId ?? leases[viewId];
     await send(
       MethodCall('onScanResult', {
         'viewId': viewId,
         'captureId': lease,
         'subscriptionId': subscriptionId ?? scans[lease],
-        'barcode': {'raw_value': value, 'format': 256, 'value_type': 7},
+        'barcodes': barcodes,
       }),
     );
-    await send(MethodCall('changeTorchStateMethod', {'viewId': viewId, 'captureId': lease, 'value': true}));
   }
 
   Future<void> send(MethodCall call) async {

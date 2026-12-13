@@ -21,6 +21,96 @@ void main() => group('$BarcodeScanner', () {
     Widget app(Widget child) => MaterialApp(home: Scaffold(body: child));
     Widget scanner({Key? key, ValueChanged<Object>? error}) => BarcodeScanner(key: key, onScan: (_) {}, onError: error);
 
+    testWidgets('one frame yields the first barcode by default or a single custom selection', (tester) async {
+      final results = <Barcode>[];
+      final frames = <List<Barcode>>[];
+      const frame = [
+        {'raw_value': 'link', 'format': 256, 'value_type': 8},
+        {
+          'raw_value': '123',
+          'format': 32,
+          'value_type': 5,
+          'display_value': 'product',
+          'bounding_box': [0.1, 0.2, 0.7, 0.8],
+        },
+      ];
+      await tester.pumpWidget(app(BarcodeScanner(scanning: true, onScan: results.add)));
+      await tester.pump();
+      final view = h.leases.keys.single;
+      await h.frame(view, frame);
+      await tester.pump();
+      expect(results.single.rawValue, 'link');
+
+      await tester.pumpWidget(
+        app(
+          BarcodeScanner(
+            scanning: true,
+            onScan: results.add,
+            selectBarcode: (barcodes) {
+              frames.add(barcodes);
+              return barcodes.firstWhere(
+                (code) => code.format == BarcodeFormat.ean13 && RegExp(r'^123').hasMatch(code.rawValue),
+                orElse: () => barcodes.first,
+              );
+            },
+          ),
+        ),
+      );
+      await h.frame(view, frame);
+      await tester.pump();
+      expect(frames.single.map((code) => code.rawValue), ['link', '123']);
+      expect(() => frames.single.clear(), throwsUnsupportedError);
+      expect(results.last, same(frames.single.last));
+      expect(results.last.valueType, BarcodeValueType.product);
+      expect(results.last.displayValue, 'product');
+      expect(results.last.boundingBox, const Rect.fromLTRB(0.1, 0.2, 0.7, 0.8));
+
+      await h.frame(view, [frame.first]);
+      await h.frame(view, []);
+      await h.frame(view, frame, subscriptionId: 'stale');
+      await tester.pump();
+      expect(frames, hasLength(2));
+      expect(results.map((code) => code.rawValue), ['link', '123', 'link']);
+      expect(h.methods.where((method) => method == 'capture'), hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('format filtering precedes selection and a selector error skips only that frame', (tester) async {
+      final errors = <Object>[];
+      final results = <Barcode>[];
+      var attempts = 0;
+      await tester.pumpWidget(
+        app(
+          BarcodeScanner(
+            scanning: true,
+            barcodeFormats: const {BarcodeFormat.ean13},
+            onScan: results.add,
+            onError: errors.add,
+            selectBarcode: (barcodes) {
+              if (++attempts == 1) throw StateError('selection failed');
+              return barcodes.single;
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      final view = h.leases.keys.single;
+      await h.event(view, 'excluded QR');
+      for (final value in ['first', 'second']) {
+        await h.frame(view, [
+          {'raw_value': 'excluded QR', 'format': 256, 'value_type': 7},
+          {'raw_value': value, 'format': 32, 'value_type': 5},
+        ]);
+        await tester.pump();
+      }
+      expect(attempts, 2);
+      expect(errors.single, isA<StateError>());
+      expect(results.single.rawValue, 'second');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
     testWidgets('widget registers once while camera startup is pending', (tester) async {
       final start = Completer<void>();
       h.handler = (call) async {

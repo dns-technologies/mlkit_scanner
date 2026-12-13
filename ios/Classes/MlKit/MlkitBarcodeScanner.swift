@@ -38,7 +38,7 @@ class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
         super.init()
     }
 
-    /// Attempts to recognize the first barcode with a raw value in `sampleBuffer`.
+    /// Attempts to recognize all barcodes with raw values in `sampleBuffer`.
     func processVideoOutput(sampleBuffer: CMSampleBuffer, viewport: CGSize) {
         stateLock.lock()
         let listener = subscription
@@ -82,25 +82,23 @@ class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
             return
         }
         let image = UIImage(cgImage: cgImage)
+        let size = image.size
         let visionImage = VisionImage(image: image)
         scanner.process(visionImage) { [weak self] features, error in
             guard let self = self else { return }
-            if error != nil {
+            guard error == nil, let features = features else {
                 self.analysisGate.completeAnalysis(barcodeFound: false)
                 return
             }
-            guard let barcode = features?.first(where: { $0.rawValue != nil }) else {
-                self.analysisGate.completeAnalysis(barcodeFound: false)
-                return
-            }
-            self.analysisGate.completeAnalysis(barcodeFound: true)
-            let result = barcode.scannerBarcode
-            DispatchQueue.main.async { listener.deliver(result) }
+            let barcodes = features.compactMap { $0.scannerBarcode(in: size) }
+            self.analysisGate.completeAnalysis(barcodeFound: !barcodes.isEmpty)
+            guard !barcodes.isEmpty else { return }
+            DispatchQueue.main.async { listener.deliver(barcodes) }
         }
     }
 
     /// Replaces the current subscription. The callback receives recognized barcodes on the main thread.
-    func subscribe(_ onResult: @escaping (ScannerBarcode) -> Void) -> ScanResultSubscription {
+    func subscribe(_ onResult: @escaping ([ScannerBarcode]) -> Void) -> ScanResultSubscription {
         let listener = ScanResultSubscription(onResult)
         replaceSubscription(with: listener)
         return listener

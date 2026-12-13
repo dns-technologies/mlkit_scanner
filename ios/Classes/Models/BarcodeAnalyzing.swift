@@ -10,7 +10,7 @@ protocol BarcodeAnalyzing: AnyObject {
     func updateCropRect(cropRect: CropRect)
 
     /// Replaces the current result subscription. The callback receives barcodes on the main thread.
-    func subscribe(_ onResult: @escaping (ScannerBarcode) -> Void) -> ScanResultSubscription
+    func subscribe(_ onResult: @escaping ([ScannerBarcode]) -> Void) -> ScanResultSubscription
 
     /// Creates a frame receiver bound to the supplied result subscription.
     func input(for listener: ScanResultSubscription) -> RecognitionHandler

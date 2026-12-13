@@ -65,7 +65,7 @@ final class Scanner {
     private var isBackgrounded = UIApplication.shared.applicationState == .background
 
     /// Called on the main thread with the current consumer ID and a recognized barcode.
-    private let onScanResult: (Int64, ScannerBarcode) -> Void
+    private let onScanResult: (Int64, [ScannerBarcode]) -> Void
 
     /// Called on the main thread with the current consumer ID and the observed torch state.
     private let onTorchChanged: (Int64, Bool) -> Void
@@ -85,7 +85,7 @@ final class Scanner {
     /// Observer tokens for app background and foreground transitions.
     private var observers: [NSObjectProtocol] = []
 
-    init(onScanResult: @escaping (Int64, ScannerBarcode) -> Void,
+    init(onScanResult: @escaping (Int64, [ScannerBarcode]) -> Void,
          onTorchChanged: @escaping (Int64, Bool) -> Void,
          onPreviewChanged: @escaping (CameraPreviewDescription?) -> Void = { _ in },
          notificationCenter: NotificationCenter = .default,
@@ -213,9 +213,9 @@ final class Scanner {
     /// Starts barcode delivery with a cooldown of `delay` milliseconds after each success.
     func startScan(delay: Int) throws {
         guard let consumer = selected, let camera = camera else { return }
-        recognition.start(camera: camera, formats: consumer.configuration.barcodeFormats, delay: delay) { [weak self, weak consumer] barcode in
+        recognition.start(camera: camera, formats: consumer.configuration.barcodeFormats, delay: delay) { [weak self, weak consumer] barcodes in
             guard let self = self, let consumer = consumer, self.selected === consumer, !self.isReleased else { return }
-            self.onScanResult(consumer.viewId, barcode)
+            self.onScanResult(consumer.viewId, barcodes)
         }
     }
 
@@ -411,7 +411,7 @@ private final class BarcodeRecognition {
     }
 
     /// Attaches a new result subscription to the prepared camera, replacing any previous subscription.
-    func start(camera: CameraPreviewing, formats: Int, delay: Int, onResult: @escaping (ScannerBarcode) -> Void) {
+    func start(camera: CameraPreviewing, formats: Int, delay: Int, onResult: @escaping ([ScannerBarcode]) -> Void) {
         guard let crop = crop else { return }
         let backend: BarcodeAnalyzing
         if let current = analyzer, current.barcodeFormats == formats {

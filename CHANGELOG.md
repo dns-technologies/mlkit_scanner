@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Add `BarcodeScanner.selectBarcode` to choose one of the decoded barcodes in a frame. The default delivers the first match to `onScan`.
+- Expose normalized `Barcode.boundingBox` when ML Kit provides bounds on Android and iOS.
+
 See [Migration from the controller API](README.md#migration-from-the-controller-api) for migration from 0.6.0.
 
 - **Breaking:** Make `BarcodeScanner` declarative with `zoomRatio`, `flashEnabled`, `cropRect`, `camera`, `cameraPaused`, `scanning` and `scanDelay`. Update properties through Flutter state instead of controller commands.

@@ -26,6 +26,7 @@ import 'scanner_overlay.dart';
 class BarcodeScanner extends StatefulWidget {
   const BarcodeScanner({
     required this.onScan,
+    this.selectBarcode = _firstBarcode,
     this.zoomRatio = 1,
     this.flashEnabled = false,
     this.cropRect,
@@ -39,10 +40,15 @@ class BarcodeScanner extends StatefulWidget {
     super.key,
   });
 
-  /// Called for each barcode recognized while scanning is active.
+  /// Called once with the barcode selected from a frame.
   final ValueChanged<Barcode> onScan;
 
-  /// Receives configuration, initialization and camera operation failures.
+  /// Chooses a barcode for [onScan] from one frame. Defaults to the first result.
+  ///
+  /// The list is nonempty, read-only and filtered by [barcodeFormats].
+  final Barcode Function(List<Barcode> barcodes) selectBarcode;
+
+  /// Receives configuration, initialization, camera operation and selection failures.
   ///
   /// Native failures use the specific [ScannerException] subtype. The
   /// callback may rebuild or replace this scanner. Change [key] to retry after an error.
@@ -94,6 +100,9 @@ class BarcodeScanner extends StatefulWidget {
     scanDelay: scanDelay,
   );
 
+  /// Preserves ML Kit result order when no custom selector is supplied.
+  static Barcode _firstBarcode(List<Barcode> barcodes) => barcodes.first;
+
   @override
   State<BarcodeScanner> createState() => _BarcodeScannerState();
 }
@@ -114,7 +123,7 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _controller = BarcodeScannerController(
-      onScan: (value) => widget.onScan(value),
+      onScan: _handleScan,
       onTorchChanged: (value) => widget.onChangeFlashState?.call(value),
       onError: _report,
       retainPreview: _retainPreview,
@@ -122,6 +131,15 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
     _controller.applyConfiguration(widget._configuration);
     _controller.captureState.addListener(_updateCaptureState);
     _controller.initialize();
+  }
+
+  /// Uses the latest selection policy without restarting the current subscription.
+  void _handleScan(List<Barcode> barcodes) {
+    try {
+      widget.onScan(widget.selectBarcode(barcodes));
+    } catch (error, stack) {
+      _report(error, stack);
+    }
   }
 
   @override

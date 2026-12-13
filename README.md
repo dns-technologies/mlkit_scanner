@@ -162,6 +162,7 @@ place the scanner in a Flutter `Stack` with an `IgnorePointer` overlay.
 | `cameraPaused` | `false` | Freezes preview and stops recognition; camera resources expire after the shutdown grace period. |
 | `scanning` | `false` | Enables barcode recognition when the scanner can capture. |
 | `barcodeFormats` | `const {}` | Set of formats to recognize. An empty set enables all supported formats. |
+| `selectBarcode` | `(barcodes) => barcodes.first` | Chooses one barcode per frame. |
 | `scanDelay` | `0` | Milliseconds of cooldown after a successful recognition. |
 | `key` | `null` | Change the key to start a new scanner with the current settings. |
 
@@ -250,10 +251,10 @@ motion enabled, the lock appears or disappears immediately.
 
 ### Barcode results
 
-`onScan` receives one `Barcode` per successful recognition attempt, rather than a
-list of every visible barcode. It contains `rawValue` (a non-null string), nullable
-`displayValue`, `format` and `valueType`. Results without a raw value are not delivered.
-The same barcode can be delivered repeatedly; set `scanning: false` after accepting
+`onScan` receives one selected `Barcode` with `rawValue` (a non-null string),
+nullable `displayValue`, `format`, `valueType` and nullable `boundingBox`.
+Results without a raw value are skipped.
+The same barcode can be delivered repeatedly. Set `scanning: false` after accepting
 a result or deduplicate values in your application.
 
 Supported formats are Code 128, Code 39, Code 93, Codabar, Data Matrix, EAN-13,
@@ -273,9 +274,62 @@ Rebuild with an empty set to restore all formats. `BarcodeFormat.unknown` and
 `BarcodeValueType.unknown` represent unrecognized native classification codes.
 Including `BarcodeFormat.unknown` in the filter reports an `ArgumentError` through `onError`.
 
+### Choosing between nearby barcodes
+
+`selectBarcode` receives a nonempty, read-only `List<Barcode>` of all decoded
+matches in one frame after `barcodeFormats` filtering. The order comes from
+ML Kit and can change between frames. The selector must return one `Barcode`
+for `onScan`, even when the list contains a single match. If omitted, it
+returns the first barcode.
+
+For example, prefer a Code 128 inventory label matching a pattern, fall back
+to EAN-13, then use the first barcode if neither matches.
+
+```dart
+final inventory = RegExp(r'^SKU-[0-9]{6}$');
+
+BarcodeScanner(
+  scanning: true,
+  barcodeFormats: const {BarcodeFormat.code128, BarcodeFormat.ean13},
+  selectBarcode: (codes) {
+    for (final code in codes) {
+      if (code.format == BarcodeFormat.code128 && inventory.hasMatch(code.rawValue)) {
+        return code;
+      }
+    }
+    return codes.firstWhere((code) => code.format == BarcodeFormat.ean13, orElse: () => codes.first);
+  },
+  onScan: (code) => debugPrint(code.rawValue),
+)
+```
+
+For aiming, `boundingBox` is a `Rect?` relative to the upright image analyzed
+by ML Kit, after cropping. The top left is `(0, 0)` and the bottom right is
+`(1, 1)`. Bounds may extend past the edges. To select the barcode nearest the
+center, pass the following function as `selectBarcode`. It returns the first
+barcode when no candidate has bounds.
+
+```dart
+Barcode nearestToCenter(List<Barcode> codes) {
+  var nearest = codes.first;
+  var distance = double.infinity;
+  for (final code in codes) {
+    final center = code.boundingBox?.center;
+    if (center == null) continue;
+    final d = (center - const Offset(0.5, 0.5)).distanceSquared;
+    if (d < distance) {
+      distance = d;
+      nearest = code;
+    }
+  }
+  return nearest;
+}
+```
+
 ### Error handling
 
-`onError` is an optional `ValueChanged<Object>`. It receives configuration,
+`onError` is an optional `ValueChanged<Object>`. It receives errors thrown by
+`selectBarcode` as well as configuration,
 initialization, capture, control and preview-image retention failures with their
 original runtime types. These include `ArgumentError`, `RangeError`,
 `UnsupportedError` and the typed native failures below.

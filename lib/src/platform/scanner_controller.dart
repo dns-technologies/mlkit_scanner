@@ -50,8 +50,8 @@ class BarcodeScannerController implements ScannerConsumer {
   /// Whether this consumer is in the foreground and may receive recognition results.
   bool _foreground = true;
 
-  /// Called with each barcode accepted for this consumer's active subscription.
-  final ValueChanged<Barcode>? onScan;
+  /// Called once per frame containing eligible barcodes for this consumer.
+  final ValueChanged<List<Barcode>>? onScan;
 
   /// Called with the new torch state when the camera reports a change.
   final ValueChanged<bool>? onTorchChanged;
@@ -147,9 +147,9 @@ class BarcodeScannerController implements ScannerConsumer {
   }
 
   @override
-  void addScanResult(Barcode barcode) {
+  void addScanResult(List<Barcode> barcodes) {
     if (_disposed) return;
-    onScan?.call(barcode);
+    onScan?.call(barcodes);
   }
 
   @override

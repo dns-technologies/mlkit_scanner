@@ -33,19 +33,19 @@ protected constructor(currentTimeMs: () -> Long = android.os.SystemClock::elapse
      * Attempts recognition synchronously; busy, disposed or throttled calls return null. The caller
      * owns [frame] and must keep it open until this call returns.
      */
-    fun analyze(frame: CameraFrame, cropRect: Rect?): Barcode? = analyze(frame, cropRect, null)
+    fun analyze(frame: CameraFrame, cropRect: Rect?): List<Barcode>? = analyze(frame, cropRect, null)
 
     /** Attempts recognition within a scan whose cancellation revokes frame eligibility. */
-    internal fun analyze(frame: CameraFrame, cropRect: Rect?, scan: Job?): Barcode? {
+    internal fun analyze(frame: CameraFrame, cropRect: Rect?, scan: Job?): List<Barcode>? {
         synchronized(lifecycleLock) {
             if (isDisposed || isAnalyzing || scan?.isActive == false) return null
             isAnalyzing = true
         }
         return try {
             if (!frameAnalysisGate.acceptsFrame(scan, frame, cropRect) || scan?.isActive == false) return null
-            var result: Barcode? = null
+            var result: List<Barcode>? = null
             try {
-                analyzeFrame(frame, cropRect).also { result = it }
+                analyzeFrame(frame, cropRect)?.takeIf { it.isNotEmpty() }.also { result = it }
             } finally {
                 if (scan?.isActive != false) {
                     frameAnalysisGate.completeAnalysis(barcodeFound = result != null)
@@ -85,7 +85,7 @@ protected constructor(currentTimeMs: () -> Long = android.os.SystemClock::elapse
      * Analyzes an accepted frame. Implementations must finish all access to borrowed frame data
      * before returning, including SDK work that continues after a thread is interrupted.
      */
-    protected abstract fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): Barcode?
+    protected abstract fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode>?
 
     /** Releases owned resources once, on the disposing thread or the last analysis thread. */
     protected abstract fun disposeAnalyzer()
