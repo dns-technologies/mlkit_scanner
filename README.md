@@ -147,9 +147,8 @@ class _ScannerPageState extends State<ScannerPage> {
 ```
 
 Give the preview bounded dimensions, for example with `SizedBox` or `Expanded`
-inside a bounded `Column`. Crop and focus overlays are rendered by the scanner;
-there is no `cropOverlay` constructor argument. To add your own visual content,
-place the scanner in a Flutter `Stack` with an `IgnorePointer` overlay.
+inside a bounded `Column`. Customize the three visual layers independently with
+`maskBuilder`, `visorBuilder` and `focusBuilder`.
 
 ### Settings and defaults
 
@@ -158,6 +157,9 @@ place the scanner in a Flutter `Stack` with an `IgnorePointer` overlay.
 | `zoomRatio` | `1.0` | Absolute magnification; supported ratios depend on the camera. |
 | `flashEnabled` | `false` | Desired torch state. |
 | `cropRect` | `null` | Full visible preview; passing `null` again resets the crop. |
+| `maskBuilder` | `ScannerMask.new` | Dims the preview outside the recognition area. |
+| `visorBuilder` | `ScannerVisor.new` | Green corners while scanning, grey otherwise. |
+| `focusBuilder` | `ScannerFocus.new` | Focus pulse and lock indicator. |
 | `camera` | `null` | Default camera. iOS only; passing `null` again restores the default. |
 | `cameraPaused` | `false` | Freezes preview and stops recognition; camera resources expire after the shutdown grace period. |
 | `scanning` | `false` | Enables barcode recognition when the scanner can capture. |
@@ -237,6 +239,56 @@ area 80% as wide and 50% as tall as the preview. Its center is at 60% of the pre
 width and 50% of its height. Rectangles may extend outside the preview; recognition
 uses their intersection with the visible frame. An empty intersection produces no result.
 
+The three builders have defaults and reject `null`. Return `const SizedBox.shrink()`
+from any builder to hide its layer. Recognition and focus gestures stay active.
+
+```dart
+BarcodeScanner(
+  scanning: true,
+  onScan: (barcode) => debugPrint(barcode.rawValue),
+  maskBuilder: (_) => const SizedBox.shrink(),
+  visorBuilder: (_) => const SizedBox.shrink(),
+  focusBuilder: (_) => const SizedBox.shrink(),
+)
+```
+
+`maskBuilder` fills the preview behind the visor and focus indicators. It
+receives the visible recognition rectangle in logical pixels relative to the
+preview's top-left corner, or `Rect.zero` if the crop is fully outside the
+preview. To change the dimming color or opacity, reuse `ScannerMask`.
+
+```dart
+BarcodeScanner(
+  scanning: true,
+  onScan: (barcode) => debugPrint(barcode.rawValue),
+  cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5),
+  maskBuilder: (area) => ScannerMask(area, color: Colors.black54),
+)
+```
+
+Custom masks only affect appearance. The scanner still uses `cropRect` for
+recognition, visor placement and focus.
+
+The widget returned by `visorBuilder` fills the visible part of the recognition
+area. For example, `Center` places a crosshair at the center of the opening even
+when the crop is offset.
+
+```dart
+BarcodeScanner(
+  scanning: true,
+  onScan: (barcode) => debugPrint(barcode.rawValue),
+  cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5, offsetX: .2),
+  visorBuilder: (scanning) => Center(
+    child: Icon(Icons.add, color: scanning ? Colors.green : Colors.grey),
+  ),
+)
+```
+
+To keep the default corners alongside a custom guide, include
+`ScannerVisor(scanning)` in a `Stack`. The scanner skips the builder when the
+opening is empty and ignores pointer events on the guide so focus gestures still
+work. The guide can paint beyond its bounds. Wrap it in `ClipRect` for strict clipping.
+
 The preview uses centered `BoxFit.cover`, including rotation and front-camera
 mirroring. Tap anywhere on the scanner to request continuous autofocus at the
 **crop center**, or long press to request locked focus there. The touch position
@@ -244,10 +296,35 @@ does not select the focus point. Focus depends on camera capabilities and is
 available only to the current camera owner after startup, including during a warm
 manual pause. It is unavailable after the shutdown deadline.
 
-Focus feedback looks the same on Android and iOS: the focus circle pulses and
-fades away, while a long press reveals a lock that moves to the upper-left corner
-over 800 ms. Tapping restores autofocus and fades out the lock. With reduced
-motion enabled, the lock appears or disappears immediately.
+The default `ScannerFocus` widget pulses a circle at the focus point. A long
+press also reveals a lock that moves to the upper-left corner over 800 ms.
+Tapping restores autofocus and fades out the lock. With reduced motion enabled,
+the lock appears or disappears immediately.
+
+A custom `focusBuilder` controls its own layout, lifetime of indicators and
+animations. Its widget fills the preview above the visor, ignores pointer events
+and stays mounted while focus gestures are available. For example, this label
+stays at the bottom of the preview without a lock icon or animation.
+
+```dart
+BarcodeScanner(
+  scanning: true,
+  onScan: (barcode) => debugPrint(barcode.rawValue),
+  focusBuilder: (focus) => Align(
+    alignment: Alignment.bottomCenter,
+    child: Text(
+      focus.locked ? 'Focus locked' : 'Autofocus',
+      style: const TextStyle(color: Colors.white),
+    ),
+  ),
+)
+```
+
+`ScannerFocusDetails.locked` reflects the last requested focus mode. Use
+`center` to position an indicator beside the focus point in logical pixels
+relative to the preview's top-left corner. To restart a custom animation on
+every gesture, watch `requestId` in `didUpdateWidget`. It starts at zero and
+increments even for repeated gestures. It resets when focus becomes unavailable.
 
 ### Barcode results
 

@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Add `BarcodeScanner.maskBuilder`, `BarcodeScanner.visorBuilder` and `BarcodeScanner.focusBuilder` to customize the dimming mask, recognition guide and focus feedback independently. Return `const SizedBox.shrink()` to hide a layer while preserving recognition and focus gestures.
+- Custom focus widgets receive the focus point, requested mode and gesture sequence number. Only the default `ScannerFocus` widget runs the pulse and lock animations.
 - Add `BarcodeScanner.selectBarcode` to choose one of the decoded barcodes in a frame. The default delivers the first match to `onScan`.
 - Expose normalized `Barcode.boundingBox` when ML Kit provides bounds on Android and iOS.
 

@@ -12,7 +12,10 @@ import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 import 'package:mlkit_scanner/src/widgets/frozen_preview.dart';
 import 'package:mlkit_scanner/widgets/camera_preview.dart';
 
+import 'scanner_focus.dart';
+import 'scanner_mask.dart';
 import 'scanner_overlay.dart';
+import 'scanner_visor.dart';
 
 /// Displays a native camera preview and recognizes barcodes.
 ///
@@ -30,6 +33,9 @@ class BarcodeScanner extends StatefulWidget {
     this.zoomRatio = 1,
     this.flashEnabled = false,
     this.cropRect,
+    this.maskBuilder = ScannerMask.new,
+    this.visorBuilder = ScannerVisor.new,
+    this.focusBuilder = ScannerFocus.new,
     this.camera,
     this.cameraPaused = false,
     this.scanning = false,
@@ -67,6 +73,27 @@ class BarcodeScanner extends StatefulWidget {
 
   /// Normalized recognition area; null restores the full preview.
   final CropRect? cropRect;
+
+  /// Builds the full-preview layer behind the visor and focus indicators.
+  ///
+  /// The argument is the visible recognition area in logical pixels relative
+  /// to the preview's top-left corner, or [Rect.zero] when outside the preview.
+  /// Return `const SizedBox.shrink()` to hide the mask without changing [cropRect].
+  final Widget Function(Rect area) maskBuilder;
+
+  /// Builds a visual guide inside the visible recognition area.
+  ///
+  /// The builder receives the active scanning state. Its widget fills the area
+  /// and ignores pointer events so focus gestures work. Wrap it in [ClipRect]
+  /// to also clip painting that extends beyond the layout bounds.
+  final Widget Function(bool scanning) visorBuilder;
+
+  /// Builds visual feedback for focus gestures over the full preview.
+  ///
+  /// The widget stays mounted while focus gestures are available and ignores
+  /// pointer events. It controls its own appearance, timing and animations.
+  /// [ScannerFocusDetails.requestId] changes even for repeated gestures.
+  final Widget Function(ScannerFocusDetails details) focusBuilder;
 
   /// Physical iOS camera; null restores the platform default.
   /// A non-null value on other platforms is reported through [onError].
@@ -200,6 +227,9 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
             ),
             ScannerOverlay(
               crop: _controller.cropRect,
+              maskBuilder: widget.maskBuilder,
+              visorBuilder: widget.visorBuilder,
+              focusBuilder: widget.focusBuilder,
               scanning: _active && _controller.isScanning,
               focusEnabled: _active && _controller.canFocus,
               onFocus: () => _focus(false),

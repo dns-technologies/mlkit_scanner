@@ -21,6 +21,199 @@ void main() => group('$BarcodeScanner', () {
     Widget app(Widget child) => MaterialApp(home: Scaffold(body: child));
     Widget scanner({Key? key, ValueChanged<Object>? error}) => BarcodeScanner(key: key, onScan: (_) {}, onError: error);
 
+    testWidgets('a custom mask fills the preview without affecting the visor or focus gestures', (tester) async {
+      const crop = CropRect(scaleWidth: .5, scaleHeight: .5, offsetX: .25);
+      const maskKey = ValueKey('custom-mask');
+      late Rect opening;
+      await tester.pumpWidget(
+        app(
+          BarcodeScanner(
+            cropRect: crop,
+            onScan: (_) {},
+            maskBuilder: (area) {
+              opening = area;
+              return GestureDetector(
+                key: maskKey,
+                behavior: HitTestBehavior.opaque,
+                onTap: () => fail('The mask intercepted a focus tap'),
+                onLongPress: () => fail('The mask intercepted a focus lock'),
+                child: ScannerMask(area, color: Colors.indigo),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      final preview = tester.getRect(find.byType(ScannerOverlay));
+      final visor = find.byType(ScannerVisor);
+      expect(tester.getRect(find.byKey(maskKey)), preview);
+      expect(opening.shift(preview.topLeft), tester.getRect(visor));
+      expect(find.byType(ScannerMask), paints..rect(color: Colors.indigo));
+      await tester.tapAt(preview.topLeft + const Offset(10, 10));
+      await tester.longPressAt(preview.topLeft + const Offset(10, 10));
+      await tester.pump();
+      final focus = h.calls.where((call) => call.method == 'focus');
+      expect(focus.map((call) => (call.arguments as Map)['locked']), [false, true]);
+
+      await tester.pumpWidget(app(BarcodeScanner(cropRect: crop, onScan: (_) {}, maskBuilder: (_) => const SizedBox.shrink())));
+      expect(find.byType(ScannerMask), findsNothing);
+      expect(tester.getRect(visor), opening.shift(preview.topLeft));
+      expect(tester.widget<ScannerFocus>(find.byType(ScannerFocus)).details.locked, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('the default visor changes color with recognition and can be hidden', (tester) async {
+      final visor = find.byType(ScannerVisor);
+      final corners = find.descendant(of: visor, matching: find.byType(CustomPaint));
+      await tester.pumpWidget(app(BarcodeScanner(scanning: true, onScan: (_) {})));
+      await tester.pump();
+      expect(corners, paints..path(color: const Color(0xff43a047)));
+
+      await tester.pumpWidget(app(scanner()));
+      await tester.pump();
+      expect(corners, paints..path(color: const Color(0xff616161)));
+
+      await tester.pumpWidget(app(BarcodeScanner(visorBuilder: (_) => const SizedBox.shrink(), onScan: (_) {})));
+      expect(visor, findsNothing);
+      expect(find.byType(ScannerOverlay), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('a custom visor receives the active state and preserves focus gestures', (tester) async {
+      Widget page(bool scanning, {bool cameraPaused = false}) => app(
+        BarcodeScanner(
+          scanning: scanning,
+          cameraPaused: cameraPaused,
+          onScan: (_) {},
+          visorBuilder:
+              (active) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => fail('The visor intercepted a focus tap'),
+                onLongPress: () => fail('The visor intercepted a focus lock'),
+                child: Center(child: Text(active ? 'active' : 'idle')),
+              ),
+        ),
+      );
+
+      await tester.pumpWidget(page(true));
+      await tester.pump();
+      expect(find.byType(ScannerVisor), findsNothing);
+      expect(find.text('active'), findsOneWidget);
+      await tester.tap(find.byType(ScannerOverlay));
+      await tester.longPress(find.byType(ScannerOverlay));
+      await tester.pump();
+      final focus = h.calls.where((call) => call.method == 'focus');
+      expect(focus.map((call) => (call.arguments as Map)['locked']), [false, true]);
+
+      await tester.pumpWidget(page(false));
+      await tester.pump();
+      expect(find.text('idle'), findsOneWidget);
+
+      await tester.pumpWidget(page(true, cameraPaused: true));
+      await tester.pump();
+      expect(find.text('idle'), findsOneWidget);
+
+      await tester.pumpWidget(page(true));
+      await tester.pump();
+      expect(find.text('active'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('an empty focus widget hides feedback without disabling gestures or clearing the lock', (tester) async {
+      Widget page({required bool showFocus}) =>
+          app(BarcodeScanner(onScan: (_) {}, focusBuilder: showFocus ? ScannerFocus.new : (_) => const SizedBox.shrink()));
+      final overlay = find.byType(ScannerOverlay);
+      await tester.pumpWidget(page(showFocus: false));
+      await tester.pump();
+      await tester.tap(overlay);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(ScannerFocus), findsNothing);
+      expect(overlay, isNot(paints..circle()));
+      await tester.longPress(overlay);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(ScannerFocus), findsNothing);
+      expect(find.byType(ScannerVisor), findsOneWidget);
+
+      await tester.pumpWidget(page(showFocus: true));
+      expect(tester.widget<ScannerFocus>(find.byType(ScannerFocus)).details.locked, isTrue);
+      expect(overlay, paints..translate(x: 19.2, y: 19.2));
+
+      await tester.pumpWidget(page(showFocus: false));
+      await tester.tap(overlay);
+      await tester.pump();
+      await tester.pumpWidget(page(showFocus: true));
+      expect(tester.widget<ScannerFocus>(find.byType(ScannerFocus)).details.locked, isFalse);
+      expect(overlay, isNot(paints..circle()));
+      expect(overlay, isNot(paints..translate()));
+      final focus = h.calls.where((call) => call.method == 'focus');
+      expect(focus.map((call) => (call.arguments as Map)['locked']), [false, true, false]);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('custom focus feedback can persist without animations and receives repeated gestures', (tester) async {
+      const key = ValueKey('custom-focus');
+      late ScannerFocusDetails focus;
+      var builds = 0;
+      await tester.pumpWidget(
+        app(
+          BarcodeScanner(
+            onScan: (_) {},
+            cropRect: const CropRect(scaleWidth: .5, scaleHeight: .5, offsetX: .25, offsetY: -.25),
+            focusBuilder: (details) {
+              builds++;
+              focus = details;
+              return GestureDetector(
+                key: key,
+                behavior: HitTestBehavior.opaque,
+                onTap: () => fail('The focus indicator intercepted a tap'),
+                onLongPress: () => fail('The focus indicator intercepted a long press'),
+                child: Align(alignment: Alignment.bottomCenter, child: Text(details.locked ? 'Locked' : 'Autofocus')),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      final overlay = find.byType(ScannerOverlay);
+      final feedback = find.byKey(key);
+      expect(focus.requestId, 0);
+      expect(find.text('Autofocus'), findsOneWidget);
+      expect(find.byType(ScannerFocus), findsNothing);
+      expect(tester.getRect(feedback), tester.getRect(overlay));
+      expect(focus.center, tester.getCenter(find.byType(ScannerVisor)) - tester.getTopLeft(overlay));
+      await tester.tap(overlay);
+      await tester.pump();
+      expect(focus.requestId, 1);
+      expect(focus.locked, isFalse);
+
+      await tester.longPress(overlay);
+      await tester.pump();
+      expect(focus.requestId, 2);
+      expect(find.text('Locked'), findsOneWidget);
+      final lockedBuilds = builds;
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(builds, lockedBuilds);
+      expect(overlay, isNot(paints..circle()));
+      await tester.longPress(overlay);
+      await tester.pump();
+      expect(focus.requestId, 3);
+      expect(focus.locked, isTrue);
+
+      await tester.tap(overlay);
+      await tester.pump();
+      expect(focus.requestId, 4);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text('Autofocus'), findsOneWidget);
+      final requests = h.calls.where((call) => call.method == 'focus');
+      expect(requests.map((call) => (call.arguments as Map)['locked']), [false, true, true, false]);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
     testWidgets('one frame yields the first barcode by default or a single custom selection', (tester) async {
       final results = <Barcode>[];
       final frames = <List<Barcode>>[];
@@ -1692,7 +1885,7 @@ void main() => group('$BarcodeScanner', () {
     tearDown(() => harness.dispose());
 
     final overlay = find.byType(ScannerOverlay);
-    Object painting(WidgetTester tester) => tester.renderObject(find.descendant(of: overlay, matching: find.byType(CustomPaint)).first);
+    Object painting(WidgetTester tester) => tester.renderObject(overlay);
 
     Future<void> mount(WidgetTester tester, {TargetPlatform platform = TargetPlatform.android, bool reduceMotion = false}) async {
       cameraPaused = false;
@@ -1877,7 +2070,12 @@ void main() => group('$BarcodeScanner', () {
       await tester.pump(const Duration(seconds: 1));
       updateScanner(() => crop = const CropRect(offsetX: .2, offsetY: .2));
       await tester.pump();
-      expect(painting(tester), paints..translate(x: 19.2, y: 19.2));
+      expect(
+        painting(tester),
+        paints
+          ..translate(x: 30, y: 40) // Visor follows the visible crop.
+          ..translate(x: 19.2, y: 19.2), // Focus lock stays in the preview corner.
+      );
       await tester.tap(overlay);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
