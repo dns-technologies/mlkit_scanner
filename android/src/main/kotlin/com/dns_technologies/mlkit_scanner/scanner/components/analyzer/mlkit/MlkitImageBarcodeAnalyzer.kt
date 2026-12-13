@@ -10,6 +10,7 @@ import com.dns_technologies.mlkit_scanner.scanner.components.camera.Rect
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.barcode.BarcodeScanner
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode as MlkitBarcode
 import com.google.mlkit.vision.common.InputImage
@@ -20,8 +21,8 @@ import com.google.mlkit.vision.common.InputImage
  */
 class MlkitImageBarcodeAnalyzer
 internal constructor(
-    /** Owned ML Kit recognizer closed after all borrowed-byte work finishes. */
-    private val barcodeScanner: BarcodeScanner,
+    /** Creates a recognizer for a capture's format mask. */
+    private val scannerFactory: (Int) -> BarcodeScanner,
     currentTimeMs: () -> Long,
     /** Reports recognition failures without exposing backend exceptions to callers. */
     private val logError: (String) -> Unit,
@@ -29,9 +30,15 @@ internal constructor(
     private val fromByteArray: (ByteArray, Int, Int, Int, Int) -> InputImage =
         InputImage::fromByteArray,
 ) : ImageBarcodeAnalyzer(currentTimeMs) {
+    /** Owned ML Kit recognizer shared across frames until the selected formats change. */
+    private var barcodeScanner: ConfiguredBarcodeScanner? = null
+
     constructor() :
         this(
-            barcodeScanner = BarcodeScanning.getClient(),
+            scannerFactory = { formats ->
+                if (formats == 0) BarcodeScanning.getClient()
+                else BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(formats).build())
+            },
             currentTimeMs = android.os.SystemClock::elapsedRealtime,
             logError = { message -> Log.e(PluginConstants.LOG_TAG, message) },
         )
@@ -50,14 +57,24 @@ internal constructor(
     }
 
     override fun disposeAnalyzer() {
-        barcodeScanner.close()
+        barcodeScanner?.close()
+    }
+
+    /** Swap recognizers only inside exclusive analysis, after the previous task released its frame. */
+    private fun scannerFor(formats: Int): BarcodeScanner {
+        val previous = barcodeScanner
+        if (previous?.formats == formats) return previous
+        val next = ConfiguredBarcodeScanner(formats, scannerFactory)
+        barcodeScanner = next
+        previous?.close()
+        return next
     }
 
     /** Recognizes barcodes synchronously and keeps borrowed image data valid until ML Kit finishes, even after interruption. */
     private fun analyzeImage(image: InputImage): Barcode? {
         var interrupted = false
         try {
-            val task = barcodeScanner.process(image)
+            val task = scannerFor(barcodeFormats).process(image)
             while (true) {
                 try {
                     val barcodes = Tasks.await(task)
@@ -107,6 +124,12 @@ internal constructor(
             valueType = valueType,
         )
     }
+
+    /** Retains the exact format mask used to create the ML Kit client. */
+    private class ConfiguredBarcodeScanner(
+        val formats: Int,
+        factory: (Int) -> BarcodeScanner,
+    ) : BarcodeScanner by factory(formats)
 
     private companion object {
         // Normalize the backend's unknown-format marker to the cross-platform contract value.

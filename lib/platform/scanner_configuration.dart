@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:mlkit_scanner/models/barcode_format.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/models/ios_camera.dart';
 import 'package:mlkit_scanner/models/ios_camera_position.dart';
@@ -12,6 +13,7 @@ class ScannerConfiguration {
     this.torchEnabled = false,
     this.cropRect,
     this.scanEnabled = false,
+    this.barcodeFormats = const {},
     this.scanDelay = 0,
     this.iosCamera,
   });
@@ -31,6 +33,9 @@ class ScannerConfiguration {
   /// Whether recognition should run after camera activation.
   final bool scanEnabled;
 
+  /// Formats selected for this capture. An empty set requests all formats.
+  final Set<BarcodeFormat> barcodeFormats;
+
   /// Cooldown after a successful recognition, in milliseconds.
   final int scanDelay;
 
@@ -46,6 +51,9 @@ class ScannerConfiguration {
   /// Checks value ranges and platform support. Throws for invalid values or unsupported camera selection.
   void validate(TargetPlatform platform) {
     RangeError.checkValueInInterval(scanDelay, 0, 0x7fffffff, 'scanDelay');
+    if (barcodeFormats.contains(BarcodeFormat.unknown)) {
+      throw ArgumentError.value(barcodeFormats, 'barcodeFormats', 'Unknown is a result-only format');
+    }
     if (!zoomRatio.isFinite || zoomRatio <= 0) {
       throw ArgumentError.value(zoomRatio, 'zoomRatio');
     }
@@ -64,15 +72,17 @@ class ScannerConfiguration {
       hasSameCameraSettings(other) &&
       scanEnabled == other.scanEnabled &&
       scanDelay == other.scanDelay &&
-      hasSameCamera(other);
+      hasSameCapture(other);
 
   /// Compares controls that can change together without camera activation.
   bool hasSameCameraSettings(ScannerConfiguration other) =>
       _sameNumber(zoomRatio, other.zoomRatio) && torchEnabled == other.torchEnabled && hasSameCrop(other);
 
-  /// Whether both configurations select the same camera type and position.
-  bool hasSameCamera(ScannerConfiguration other) =>
-      iosCamera?.position == other.iosCamera?.position && iosCamera?.type == other.iosCamera?.type;
+  /// Whether the camera and recognizer can continue without another capture request.
+  bool hasSameCapture(ScannerConfiguration other) =>
+      iosCamera?.position == other.iosCamera?.position &&
+      iosCamera?.type == other.iosCamera?.type &&
+      setEquals(barcodeFormats, other.barcodeFormats);
 
   /// Compares recognition areas, treating an omitted crop as the full preview.
   bool hasSameCrop(ScannerConfiguration other) {
@@ -94,6 +104,7 @@ class ScannerConfiguration {
     bool? torchEnabled,
     CropRect? cropRect,
     bool? scanEnabled,
+    Set<BarcodeFormat>? barcodeFormats,
     int? scanDelay,
     IosCamera? iosCamera,
   }) => ScannerConfiguration(
@@ -102,15 +113,17 @@ class ScannerConfiguration {
     torchEnabled: torchEnabled ?? this.torchEnabled,
     cropRect: cropRect ?? this.cropRect,
     scanEnabled: scanEnabled ?? this.scanEnabled,
+    barcodeFormats: barcodeFormats ?? this.barcodeFormats,
     scanDelay: scanDelay ?? this.scanDelay,
     iosCamera: iosCamera ?? this.iosCamera,
   );
 
-  /// Serializes camera settings for activation, omitting recognition and pause settings.
+  /// Serializes capture settings. Format codes are individual bits, with zero selecting all.
   Map<String, Object?> toCaptureArguments() => {
     'zoomRatio': zoomRatio,
     'torchEnabled': torchEnabled,
     'cropRect': cropRect?.toJson(),
+    'barcodeFormats': barcodeFormats.fold<int>(0, (mask, format) => mask | format.code),
     if (iosCamera case final camera?) 'iosCamera': {'position': camera.position.code, 'type': camera.type.code},
   };
 }

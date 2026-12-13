@@ -181,7 +181,7 @@ internal class MlkitImageBarcodeAnalyzerTest {
                 received = it.getArgument(0)
                 Tasks.forResult(emptyList<MlkitBarcode>())
             }.`when`(scanner).process(anyValue<InputImage>())
-            val analyzer = MlkitImageBarcodeAnalyzer(scanner, { 0L }, {}).also { analyzers += it }
+            val analyzer = MlkitImageBarcodeAnalyzer({ scanner }, { 0L }, {}).also { analyzers += it }
 
             analyzer.analyzeOnWorker(FakeFrame(), null)
 
@@ -287,9 +287,36 @@ internal class MlkitImageBarcodeAnalyzerTest {
         }
 
         @Test
+        fun `changing formats replaces the recognizer only on the next accepted frame`() {
+            val clock = MutableClock()
+            val created = mutableListOf<Int>()
+            val clients = mutableListOf<BarcodeScanner>()
+            val analyzer = MlkitImageBarcodeAnalyzer(
+                scannerFactory = { formats ->
+                    created += formats
+                    barcodeScanner().also { clients += it }
+                },
+                currentTimeMs = clock::read,
+                logError = { error(it) },
+                fromByteArray = { _, _, _, _, _ -> mock(InputImage::class.java) },
+            ).also { analyzers += it }
+
+            val formats = MlkitBarcode.FORMAT_QR_CODE or MlkitBarcode.FORMAT_EAN_13
+            for (mask in listOf(formats, formats, 0)) {
+                analyzer.barcodeFormats = mask
+                analyzer.analyzeOnWorker(FakeFrame(), null)
+                clock.timeMs += FAILED_ANALYSIS_INTERVAL_MS
+            }
+            assertEquals(listOf(formats, 0), created)
+            verify(clients.first()).close()
+            verify(clients.last(), never()).close()
+        }
+
+        @Test
         fun `dispose closes barcode scanner once`() {
             val scanner = barcodeScanner()
             val analyzer = analyzer(scanner)
+            analyzer.analyzeOnWorker(FakeFrame(), null)
 
             analyzer.dispose()
             analyzer.dispose()
@@ -335,7 +362,7 @@ internal class MlkitImageBarcodeAnalyzerTest {
             fromByteArray: (ByteArray, Int, Int, Int, Int) -> InputImage =
                 { _, _, _, _, _ -> mock(InputImage::class.java) },
         ): MlkitImageBarcodeAnalyzer = MlkitImageBarcodeAnalyzer(
-            barcodeScanner = scanner,
+            scannerFactory = { scanner },
             currentTimeMs = currentTimeMs,
             logError = logError,
             fromByteArray = fromByteArray,
@@ -530,7 +557,7 @@ internal class MlkitImageBarcodeAnalyzerTest {
             scanner: BarcodeScanner,
             logError: (String) -> Unit = {},
         ) = MlkitImageBarcodeAnalyzer(
-            barcodeScanner = scanner,
+            scannerFactory = { scanner },
             currentTimeMs = { 0L },
             logError = logError,
             fromByteArray = { _, _, _, _, _ -> mock(InputImage::class.java) },

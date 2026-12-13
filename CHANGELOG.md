@@ -7,6 +7,7 @@ See [Migration from the controller API](README.md#migration-from-the-controller-
 - **Breaking:** Replace normalized linear zoom (`setZoom`, range 0–1) with absolute `zoomRatio` (`1.0` is the default magnification). Supported ratios depend on the selected camera.
 - **Breaking:** Apply `scanDelay` in milliseconds after successful recognition on both platforms; attempts without a barcode use a fixed 1-second cooldown. Remove the initial scan delay and frame-count-based sampling.
 - **Breaking:** Require Flutter 3.29, Dart 3.7 and iOS 12.0 or newer.
+- Add `BarcodeScanner.barcodeFormats` to select formats per widget on Android and iOS. The default enables all formats.
 - Replace the Android CameraView backend with CameraX 1.4.2.
 - Replace per-widget native Platform Views with one shared Flutter camera texture per engine; render crop and animated focus overlays in Flutter, including reduced-motion support.
 - Unify focus-overlay dimensions, easing and timing on Android and iOS; retain immediate feedback when animations are disabled.

@@ -90,7 +90,7 @@ final class Scanner {
          onPreviewChanged: @escaping (CameraPreviewDescription?) -> Void = { _ in },
          notificationCenter: NotificationCenter = .default,
          cameraFactory: @escaping () -> CameraPreviewing,
-         analyzerFactory: @escaping () -> BarcodeAnalyzing,
+         analyzerFactory: @escaping (Int) -> BarcodeAnalyzing,
          requestPermission: @escaping (@escaping (Bool) -> Void) -> Void = Scanner.requestCameraPermission) {
         self.onScanResult = onScanResult
         self.onTorchChanged = onTorchChanged
@@ -213,7 +213,7 @@ final class Scanner {
     /// Starts barcode delivery with a cooldown of `delay` milliseconds after each success.
     func startScan(delay: Int) throws {
         guard let consumer = selected, let camera = camera else { return }
-        recognition.start(camera: camera, delay: delay) { [weak self, weak consumer] barcode in
+        recognition.start(camera: camera, formats: consumer.configuration.barcodeFormats, delay: delay) { [weak self, weak consumer] barcode in
             guard let self = self, let consumer = consumer, self.selected === consumer, !self.isReleased else { return }
             self.onScanResult(consumer.viewId, barcode)
         }
@@ -383,14 +383,14 @@ final class Scanner {
 
 /// Maintains a lazy recognizer across camera handoffs, independent of the current owner.
 private final class BarcodeRecognition {
-    /// Factory for the recognition backend allocated on the first scan after setup or reset.
-    private let factory: () -> BarcodeAnalyzing
-    /// Reusable backend shared by successive subscriptions until reset.
+    /// Creates a recognizer when the current one cannot serve the requested formats.
+    private let factory: (Int) -> BarcodeAnalyzing
+    /// Reusable backend shared by successive subscriptions with the same formats.
     private var analyzer: BarcodeAnalyzing?
     /// Normalized recognition area, or nil until camera preparation succeeds.
     private var crop: CropRect?
 
-    init(factory: @escaping () -> BarcodeAnalyzing) {
+    init(factory: @escaping (Int) -> BarcodeAnalyzing) {
         self.factory = factory
     }
 
@@ -411,10 +411,13 @@ private final class BarcodeRecognition {
     }
 
     /// Attaches a new result subscription to the prepared camera, replacing any previous subscription.
-    func start(camera: CameraPreviewing, delay: Int, onResult: @escaping (ScannerBarcode) -> Void) {
+    func start(camera: CameraPreviewing, formats: Int, delay: Int, onResult: @escaping (ScannerBarcode) -> Void) {
         guard let crop = crop else { return }
-        let backend = analyzer ?? factory()
-        if analyzer == nil {
+        let backend: BarcodeAnalyzing
+        if let current = analyzer, current.barcodeFormats == formats {
+            backend = current
+        } else {
+            backend = factory(formats)
             backend.updateCropRect(cropRect: crop)
             analyzer = backend
         }

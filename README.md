@@ -161,6 +161,7 @@ place the scanner in a Flutter `Stack` with an `IgnorePointer` overlay.
 | `camera` | `null` | Default camera. iOS only; passing `null` again restores the default. |
 | `cameraPaused` | `false` | Freezes preview and stops recognition; camera resources expire after the shutdown grace period. |
 | `scanning` | `false` | Enables barcode recognition when the scanner can capture. |
+| `barcodeFormats` | `const {}` | Set of formats to recognize. An empty set enables all supported formats. |
 | `scanDelay` | `0` | Milliseconds of cooldown after a successful recognition. |
 | `key` | `null` | Change the key to start a new scanner with the current settings. |
 
@@ -256,9 +257,21 @@ The same barcode can be delivered repeatedly; set `scanning: false` after accept
 a result or deduplicate values in your application.
 
 Supported formats are Code 128, Code 39, Code 93, Codabar, Data Matrix, EAN-13,
-EAN-8, ITF, QR Code, UPC-A, UPC-E, PDF417 and Aztec. The public API does not accept
-a format filter. `BarcodeFormat.unknown` and `BarcodeValueType.unknown` represent
-unrecognized native classification codes.
+EAN-8, ITF, QR Code, UPC-A, UPC-E, PDF417 and Aztec. Each widget retains its own
+`barcodeFormats` when the camera switches between scanners. To recognize only
+QR codes and EAN-13, use the following widget.
+
+```dart
+BarcodeScanner(
+  scanning: true,
+  barcodeFormats: const {BarcodeFormat.qrCode, BarcodeFormat.ean13},
+  onScan: (barcode) => debugPrint(barcode.rawValue),
+)
+```
+
+Rebuild with an empty set to restore all formats. `BarcodeFormat.unknown` and
+`BarcodeValueType.unknown` represent unrecognized native classification codes.
+Including `BarcodeFormat.unknown` in the filter reports an `ArgumentError` through `onError`.
 
 ### Error handling
 

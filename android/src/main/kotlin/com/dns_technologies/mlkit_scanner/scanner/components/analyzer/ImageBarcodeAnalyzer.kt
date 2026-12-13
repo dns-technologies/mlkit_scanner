@@ -16,6 +16,9 @@ import kotlinx.coroutines.Job
  */
 abstract class ImageBarcodeAnalyzer
 protected constructor(currentTimeMs: () -> Long = android.os.SystemClock::elapsedRealtime) {
+    /** Format mask published by the current capture before frame delivery resumes. */
+    @Volatile internal var barcodeFormats: Int = 0
+
     /** Monotonic cooldown gate accessed by the exclusive analysis invocation. */
     private val frameAnalysisGate = FrameAnalysisGate(0, currentTimeMs)
     /** Protects analysis ownership and deferred disposal decisions. */

@@ -8,7 +8,8 @@ import XCTest
 
 final class MlkitBarcodeScannerTests: XCTestCase {
     func testProcessVideoOutputRecognizesBarcodeForItsSubscription() throws {
-        let scanner = MlkitBarcodeScanner(delay: 0, cropRect: nil)
+        let scanner = MlkitBarcodeScanner(delay: 0, cropRect: nil, barcodeFormats: 256 | 32)
+        XCTAssertEqual(scanner.barcodeFormats, 256 | 32)
         var barcode: ScannerBarcode?
         scanner.setDelay(delay: 0)
         scanner.updateCropRect(cropRect: try CropRect(arguments: [:]))

@@ -165,6 +165,48 @@ void main() => group('$BarcodeScanner', () {
       await h.dispose();
     });
 
+    testWidgets('each tab restores its formats and changing the active filter replaces the subscription', (tester) async {
+      final results = <String>[];
+      Widget tabs(int selected, {Set<BarcodeFormat> first = const {BarcodeFormat.qrCode}}) => app(
+        IndexedStack(
+          index: selected,
+          children: [
+            for (final index in [0, 1])
+              TickerMode(
+                enabled: selected == index,
+                child: BarcodeScanner(
+                  scanning: true,
+                  barcodeFormats: index == 0 ? first : const {BarcodeFormat.ean13, BarcodeFormat.code128},
+                  onScan: (barcode) => results.add(barcode.rawValue),
+                ),
+              ),
+          ],
+        ),
+      );
+
+      final captures = h.calls.where((call) => call.method == 'capture').map((call) => call.arguments as Map);
+      for (final tab in [0, 1, 0]) {
+        await tester.pumpWidget(tabs(tab));
+        await tester.pump();
+        await h.event(captures.last['viewId'] as int, 'QR on tab $tab');
+        await tester.pump();
+      }
+      expect(results, ['QR on tab 0', 'QR on tab 0']);
+      results.clear();
+      final previous = captures.last;
+      await tester.pumpWidget(tabs(0, first: {}));
+      await tester.pump();
+      expect(captures.map((args) => (args['configuration'] as Map)['barcodeFormats']), [256, 32 | 1, 256, 0]);
+      expect(captures.last['captureId'], previous['captureId']);
+      final id = previous['viewId'] as int;
+      await h.event(id, 'old', subscriptionId: previous['subscriptionId'] as String);
+      await h.event(id, 'current');
+      await tester.pump();
+      expect(results, ['current']);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
     testWidgets('changing zoom on the outgoing tab keeps capture on the selected tab', (tester) async {
       final results = <int>[];
       Widget tabs(int selected, {double secondZoom = 1}) => app(

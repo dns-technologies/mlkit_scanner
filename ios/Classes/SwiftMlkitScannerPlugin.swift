@@ -37,8 +37,8 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
         }, cameraFactory: { [unowned self] in
             let output: CameraPreviewOutput = CameraTextureOutput(registry: self.textures)
             return CameraPreview(output: output)
-        }, analyzerFactory: {
-            MlkitBarcodeScanner(delay: 0, cropRect: nil)
+        }, analyzerFactory: { formats in
+            MlkitBarcodeScanner(delay: 0, cropRect: nil, barcodeFormats: formats)
         })
 
     init(channel: FlutterMethodChannel, textures: FlutterTextureRegistry, scanner: Scanner? = nil) {

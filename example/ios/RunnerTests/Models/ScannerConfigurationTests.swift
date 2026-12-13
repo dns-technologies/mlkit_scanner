@@ -11,6 +11,7 @@ final class ScannerConfigurationTests: XCTestCase {
         let configuration = try ScannerConfiguration(arguments: validArguments)
         XCTAssertEqual(configuration.zoomRatio, 1)
         XCTAssertFalse(configuration.torchEnabled)
+        XCTAssertEqual(configuration.barcodeFormats, 0)
         XCTAssertEqual(configuration.cropRect.scaleWidth, 1)
         XCTAssertEqual(configuration.camera.position, .back)
     }
@@ -35,6 +36,7 @@ final class ScannerConfigurationTests: XCTestCase {
         let invalid: [(String, Any)] = [
             ("zoomRatio", Double.nan), ("zoomRatio", "2.0"), ("zoomRatio", true),
             ("torchEnabled", NSNumber(value: 1)),
+            ("barcodeFormats", -1), ("barcodeFormats", 8192), ("barcodeFormats", 1.5),
             ("cropRect", ["scaleWidth": "bad"]), ("iosCamera", "back"),
         ]
         for (key, value) in invalid {

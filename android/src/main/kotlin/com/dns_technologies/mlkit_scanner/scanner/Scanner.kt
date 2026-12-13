@@ -40,7 +40,7 @@ internal class Scanner(
     /** Camera adapter owned by this scanner until terminal disposal. */
     private val camera: Camera,
     /** Recognition backend whose resources outlive individual capture leases. */
-    analyzer: ImageBarcodeAnalyzer,
+    private val analyzer: ImageBarcodeAnalyzer,
     /** Dispatcher used to deliver analysis results on the main thread. */
     private val mainHandler: Handler,
     /** Called with this scanner and the reason for shutdown after terminal cleanup has been attempted. */
@@ -127,6 +127,7 @@ internal class Scanner(
             cropArea = configuration.cropArea
             applyControls(id, configuration)
             if (pendingCapture !== capture) throw CancellationException("Camera configuration was interrupted")
+            analyzer.barcodeFormats = configuration.barcodeFormats
             pendingCapture = null
             scan?.resumeIfReady()
         }

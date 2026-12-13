@@ -11,11 +11,19 @@ struct ScannerConfiguration: Equatable {
     private(set) var cropRect: CropRect
     /// Requested native camera type and position.
     let camera: CameraData
+    /// Bit mask of the 13 supported formats, or zero to recognize all formats.
+    let barcodeFormats: Int
 
     init(arguments: Any?) throws {
         let values = try ArgumentUtils.requireMap(arguments)
         zoomRatio = try values.requireFiniteDouble("zoomRatio")
         torchEnabled = try values.requireBoolean("torchEnabled")
+        if values["barcodeFormats"] != nil {
+            barcodeFormats = try values.requireInt("barcodeFormats")
+            guard (0...0x1FFF).contains(barcodeFormats) else { throw MlKitPluginError.invalidArguments }
+        } else {
+            barcodeFormats = 0
+        }
         cropRect = try CropRect(arguments: values.optionalMap("cropRect") ?? [:])
         if let cameraMap = try values.optionalMap("iosCamera") {
             camera = try CameraData(arguments: cameraMap)

@@ -437,7 +437,10 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
                             camera: PluginTestCamera = PluginTestCamera(), analyzer: PluginTestAnalyzer = PluginTestAnalyzer(),
                             onScanResult: @escaping (Int64, ScannerBarcode) -> Void = { _, _ in }) -> SwiftMlkitScannerPlugin {
         let scanner = mlkit_scanner.Scanner(onScanResult: onScanResult, onTorchChanged: { _, _ in },
-            onPreviewChanged: { _ in }, cameraFactory: { camera }, analyzerFactory: { analyzer },
+            onPreviewChanged: { _ in }, cameraFactory: { camera }, analyzerFactory: { formats in
+                analyzer.barcodeFormats = formats
+                return analyzer
+            },
             requestPermission: { $0(true) })
         return SwiftMlkitScannerPlugin(channel: FlutterMethodChannel(name: "scanner.tests", binaryMessenger: messenger), textures: registry, scanner: scanner)
     }
@@ -492,6 +495,7 @@ private final class PluginTestCamera: CameraPreviewing {
 }
 
 private final class PluginTestAnalyzer: BarcodeAnalyzing {
+    var barcodeFormats = 0
     var subscription: ScanResultSubscription?
 
     private(set) var delays: [Int] = []

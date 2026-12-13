@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
@@ -8,7 +9,20 @@ void main() => group('$ScannerConfiguration', () {
       'zoomRatio': 1.0,
       'torchEnabled': false,
       'cropRect': null,
+      'barcodeFormats': 0,
     });
+  });
+
+  test('capture retains selected format bits independently of scan state and order', () {
+    const config = ScannerConfiguration(barcodeFormats: {BarcodeFormat.qrCode, BarcodeFormat.ean13});
+    expect(config.copyWith(scanEnabled: true).toCaptureArguments()['barcodeFormats'], 256 | 32);
+    expect(config.hasSameSettings(config.copyWith(barcodeFormats: {BarcodeFormat.ean13, BarcodeFormat.qrCode})), isTrue);
+    expect(config.hasSameSettings(const ScannerConfiguration()), isFalse);
+  });
+
+  test('unknown cannot silently enable all formats', () {
+    const config = ScannerConfiguration(barcodeFormats: {BarcodeFormat.unknown});
+    expect(() => config.validate(TargetPlatform.android), throwsArgumentError);
   });
 
   test('updating one value preserves all other settings without mutating the old snapshot', () {

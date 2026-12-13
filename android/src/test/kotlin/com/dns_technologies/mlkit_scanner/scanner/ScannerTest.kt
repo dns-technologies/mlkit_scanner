@@ -60,6 +60,22 @@ import org.robolectric.Shadows.shadowOf
 internal class ScannerTest {
     class RecognitionAndControls {
         @Test
+        fun `capture retains formats across scan pauses and resets them on the next capture`() = runBlocking {
+            val fixture = Fixture()
+            try {
+                fixture.scanner.capture(ScannerConfiguration(barcodeFormats = 256 or 32))
+                fixture.scanner.startScan(0)
+                fixture.scanner.pauseScan()
+                fixture.scanner.startScan(0)
+                assertEquals(256 or 32, fixture.analyzer.barcodeFormats)
+                fixture.scanner.capture(ScannerConfiguration())
+                assertEquals(0, fixture.analyzer.barcodeFormats)
+            } finally {
+                fixture.scanner.dispose()
+            }
+        }
+
+        @Test
         fun `paused scanner does not send camera frame to analyzer`() {
             val fixture = Fixture()
             fixture.scanner.captureForTest()

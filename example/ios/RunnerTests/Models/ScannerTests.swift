@@ -6,8 +6,9 @@ import XCTest
 final class ScannerTests: XCTestCase {
     private final class Fixture {
         let camera = TestCamera(); let notifications = NotificationCenter()
-        let analyzer = TestAnalyzer()
-        var analyzerAllocations = 0
+        private(set) var analyzer = TestAnalyzer(formats: 0)
+        var analyzerFormats: [Int] = []
+        var analyzerAllocations: Int { analyzerFormats.count }
         var resultOwners: [Int64] = []
         var previews: [CameraPreviewDescription?] = []
         var onPreviewChanged: ((CameraPreviewDescription?) -> Void)?
@@ -15,19 +16,25 @@ final class ScannerTests: XCTestCase {
         lazy var runtime = mlkit_scanner.Scanner(onScanResult: { [unowned self] viewId, _ in self.resultOwners.append(viewId) }, onTorchChanged: { _, _ in },
             onPreviewChanged: { [unowned self] in self.previews.append($0); self.onPreviewChanged?($0) },
             notificationCenter: notifications, cameraFactory: { [unowned self] in self.allocations += 1; return self.camera },
-            analyzerFactory: { [unowned self] in self.analyzerAllocations += 1; return self.analyzer },
+            analyzerFactory: { [unowned self] formats in
+                self.analyzerFormats.append(formats)
+                self.analyzer = TestAnalyzer(formats: formats)
+                return self.analyzer
+            },
             requestPermission: { [unowned self] in self.permissions.append($0) })
-        func capture(_ id: Int64, zoom: Double = 1, geometry: CGSize = CGSize(width: 1, height: 1)) throws {
+        func capture(_ id: Int64, zoom: Double = 1, geometry: CGSize = CGSize(width: 1, height: 1), formats: Int = 0) throws {
             runtime.captureCamera(viewId: id, configuration: try ScannerConfiguration(arguments: [
-                "zoomRatio": zoom, "torchEnabled": false]), geometry: geometry) { XCTAssertNil($0) }
+                "zoomRatio": zoom, "torchEnabled": false, "barcodeFormats": formats]), geometry: geometry) { XCTAssertNil($0) }
             permissions.removeFirst()(true)
         }
     }
 
     private final class TestAnalyzer: BarcodeAnalyzing, RecognitionHandler {
+        let barcodeFormats: Int
         var subscription: ScanResultSubscription?
         var delay = 0
         var cropUpdates: [CropRect] = []
+        init(formats: Int) { barcodeFormats = formats }
         func setDelay(delay: Int) { self.delay = delay }
         func updateCropRect(cropRect: CropRect) { cropUpdates.append(cropRect) }
         func subscribe(_ onResult: @escaping (ScannerBarcode) -> Void) -> ScanResultSubscription {
@@ -355,6 +362,27 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(f.analyzer.cropUpdates.last, cropRect)
         XCTAssertEqual(f.analyzer.delay, 250)
         XCTAssertNotNil(f.camera.recognitionHandler)
+    }
+
+    func testCaptureFormatsSurviveDelayedScanAndResetOnHandoff() throws {
+        let f = Fixture()
+        defer { f.runtime.release() }
+        try f.capture(1, formats: 256 | 32)
+        XCTAssertTrue(f.analyzerFormats.isEmpty)
+        try f.runtime.startScan(delay: 0)
+        let first = f.analyzer
+        XCTAssertEqual(first.barcodeFormats, 256 | 32)
+        try f.runtime.cancelScan()
+        try f.runtime.startScan(delay: 0)
+        XCTAssertTrue(f.analyzer === first)
+        try f.capture(2, formats: 1)
+        try f.runtime.startScan(delay: 0)
+        XCTAssertFalse(f.analyzer === first)
+        XCTAssertEqual(f.analyzer.barcodeFormats, 1)
+        try f.capture(3)
+        try f.runtime.startScan(delay: 0)
+        XCTAssertEqual(f.analyzer.barcodeFormats, 0)
+        XCTAssertEqual(f.analyzerFormats, [256 | 32, 1, 0])
     }
 
     func testInjectedAnalyzerRetainsItsLifetimeAndRoutesOnlyCurrentSubscription() throws {

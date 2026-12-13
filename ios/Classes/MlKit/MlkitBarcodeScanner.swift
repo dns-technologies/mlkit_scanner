@@ -15,6 +15,7 @@ import MLKitVision
 /// Recognizes barcodes from camera frames using ML Kit.
 /// Accepts the first available frame of each subscription without an initial cooldown.
 class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
+    let barcodeFormats: Int
     /// ML Kit recognizer reused across camera frames.
     private let scanner: BarcodeScanner
     /// Admission policy for concurrent frames and recognition cooldowns.
@@ -28,8 +29,10 @@ class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
     /// Current result subscription, also the source of eligible frames.
     private var subscription: ScanResultSubscription?
 
-    init(delay: Int, cropRect: CropRect?) {
-        scanner = BarcodeScanner.barcodeScanner()
+    init(delay: Int, cropRect: CropRect?, barcodeFormats: Int = 0) {
+        self.barcodeFormats = barcodeFormats
+        let formats: BarcodeFormat = barcodeFormats == 0 ? .all : BarcodeFormat(rawValue: barcodeFormats)
+        scanner = BarcodeScanner.barcodeScanner(options: BarcodeScannerOptions(formats: formats))
         analysisGate = FrameAnalysisGate(successfulScanPeriodMilliseconds: delay)
         self.cropRect = cropRect
         super.init()

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
+import 'package:mlkit_scanner/models/barcode_format.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/models/ios_camera.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
@@ -31,6 +32,7 @@ class BarcodeScanner extends StatefulWidget {
     this.camera,
     this.cameraPaused = false,
     this.scanning = false,
+    this.barcodeFormats = const {},
     this.scanDelay = 0,
     this.onError,
     this.onChangeFlashState,
@@ -73,6 +75,10 @@ class BarcodeScanner extends StatefulWidget {
   /// Whether to recognize barcodes while this route is current. A modal route suspends recognition without hiding the preview.
   final bool scanning;
 
+  /// Formats to recognize for this widget. An empty set enables all supported formats.
+  /// [BarcodeFormat.unknown] is only valid in results.
+  final Set<BarcodeFormat> barcodeFormats;
+
   /// Minimum time in milliseconds between successful recognitions, from 0 to 2147483647.
   final int scanDelay;
 
@@ -84,6 +90,7 @@ class BarcodeScanner extends StatefulWidget {
     iosCamera: camera,
     cameraPaused: cameraPaused,
     scanEnabled: scanning,
+    barcodeFormats: Set.unmodifiable(barcodeFormats),
     scanDelay: scanDelay,
   );
 

@@ -1,5 +1,8 @@
 /// Configurable barcode recognition with subscription-scoped frame delivery.
 protocol BarcodeAnalyzing: AnyObject {
+    /// Format mask used to create the recognizer. Zero enables all formats.
+    var barcodeFormats: Int { get }
+
     /// Sets the cooldown in milliseconds after a successful recognition.
     func setDelay(delay: Int)
 

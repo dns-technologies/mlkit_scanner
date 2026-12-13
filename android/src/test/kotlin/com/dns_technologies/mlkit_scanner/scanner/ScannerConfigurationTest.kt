@@ -15,6 +15,12 @@ internal class ScannerConfigurationTest {
     }
 
     @Test
+    fun `capture decodes a combination of barcode formats`() {
+        val formats = 256 or 32
+        assertEquals(formats, ScannerConfiguration.from(arguments + ("barcodeFormats" to formats)).barcodeFormats)
+    }
+
+    @Test
     fun `required fields cannot be omitted`() {
         for (key in listOf("zoomRatio", "torchEnabled")) {
             assertSame(PluginError.InvalidArguments, runCatching {
@@ -28,6 +34,7 @@ internal class ScannerConfigurationTest {
         for ((key, value) in listOf(
             "zoomRatio" to true, "zoomRatio" to Double.NaN, "zoomRatio" to Double.MIN_VALUE,
             "torchEnabled" to 1, "cropRect" to mapOf("scaleWidth" to "bad"),
+            "barcodeFormats" to -1, "barcodeFormats" to 8192, "barcodeFormats" to 1.5,
         )) {
             assertSame(PluginError.InvalidArguments, runCatching {
                 ScannerConfiguration.from(arguments + (key to value))

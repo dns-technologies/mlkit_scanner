@@ -25,7 +25,7 @@ class ScannerCaptureSession {
   /// ID of the recognition subscription allowed to deliver results, including during startup.
   String? _subscriptionId;
 
-  /// Last acknowledged camera settings, independent of recognition updates.
+  /// Last acknowledged camera settings and format selection.
   ScannerConfiguration? _appliedCamera;
 
   /// Cooldown for the last started scan, cleared when cancellation is requested.
@@ -52,7 +52,9 @@ class ScannerCaptureSession {
   /// Delivers results only to the view and subscription that requested them.
   void deliverScan(ScannerEvent<Barcode> event) {
     if (owns(event) && consumer.isScanning && _subscriptionId != null && event.subscriptionId == _subscriptionId) {
-      consumer.addScanResult(event.value);
+      // A filter change may still be waiting for an earlier native command.
+      final formats = consumer.configuration.barcodeFormats;
+      if (formats.isEmpty || formats.contains(event.value.format)) consumer.addScanResult(event.value);
     }
   }
 
@@ -160,7 +162,7 @@ class ScannerCaptureSession {
     final applied = _appliedCamera;
     final rejected = consumer.configurationRejected;
     final geometry = consumer.geometry;
-    if (geometry != _appliedGeometry && (rejected || applied?.hasSameCamera(desired) == true)) {
+    if (geometry != _appliedGeometry && (rejected || applied?.hasSameCapture(desired) == true)) {
       await channel.updatePreviewGeometry(_captureId!, geometry);
       if (active) _appliedGeometry = geometry;
       return true;
@@ -192,7 +194,7 @@ class ScannerCaptureSession {
 
   /// Applies one camera or recognition setting and returns whether a native command was needed.
   Future<bool> _applyNextSetting(ScannerConfiguration desired, ScannerConfiguration? applied) async {
-    if (applied == null || !applied.hasSameCamera(desired)) {
+    if (applied == null || !applied.hasSameCapture(desired)) {
       await _activate(desired);
       return true;
     }
