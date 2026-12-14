@@ -12,6 +12,7 @@ class FrozenPreview extends StatefulWidget {
     required this.ready,
     required this.onError,
     this.canRetainFrame,
+    this.textureId,
   });
 
   /// Preview content to paint and retain.
@@ -22,6 +23,9 @@ class FrozenPreview extends StatefulWidget {
 
   /// Whether native pixels are ready for display and retention.
   final bool ready;
+
+  /// Source texture identity, used when a replacement is ready in the same Flutter frame.
+  final int? textureId;
 
   /// Called just before a copy to check whether this preview may still be saved.
   final bool Function()? canRetainFrame;
@@ -47,7 +51,8 @@ class FrozenPreviewState extends State<FrozenPreview> {
   @override
   void didUpdateWidget(covariant FrozenPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.paused && widget.ready) {
+    final resumed = oldWidget.paused || !oldWidget.ready || widget.textureId == null || widget.textureId != oldWidget.textureId;
+    if (!widget.paused && widget.ready && resumed) {
       _image?.dispose();
       _image = null;
       _ready = null;

@@ -21,20 +21,77 @@ void main() => group('$BarcodeScanner', () {
     Widget app(Widget child) => MaterialApp(home: Scaffold(body: child));
     Widget scanner({Key? key, ValueChanged<Object>? error}) => BarcodeScanner(camera: testCamera, key: key, onScan: (_) {}, onError: error);
 
-    testWidgets('each capture sends complete settings including defaults after a custom frame rate', (tester) async {
-      Map settings() => h.calls.lastWhere((call) => call.method == 'capture').arguments['configuration'] as Map;
-      await tester.pumpWidget(app(BarcodeScanner(camera: testCamera, onScan: (_) {})));
+    testWidgets('live FPS changes preserve the preview texture and recognition subscription', (tester) async {
+      final results = <String?>[];
+      Widget page(int fps) =>
+          app(BarcodeScanner(camera: testCamera, scanning: true, fps: fps, onScan: (code) => results.add(code.rawValue)));
+      await tester.pumpWidget(page(30));
       await tester.pump();
-      expect(settings(), testConfiguration.toCaptureArguments());
-      await tester.pumpWidget(app(BarcodeScanner(camera: testCamera, fps: 24, onScan: (_) {})));
+      final capture = h.calls.singleWhere((call) => call.method == 'capture').arguments;
+      expect(capture['configuration']['fps'], 30);
+      final previewId = h.previewId;
+      await h.send(
+        MethodCall('onPreviewState', {
+          'subscriptionId': previewId,
+          'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 90, 'mirrored': false, 'state': 'streaming'},
+        }),
+      );
       await tester.pump();
-      expect(settings(), testConfiguration.copyWith(fps: 24).toCaptureArguments());
-      await tester.pumpWidget(app(BarcodeScanner(camera: testCamera, onScan: (_) {})));
-      await tester.pump();
-      expect(settings(), testConfiguration.toCaptureArguments());
+      for (final fps in [24, 30]) {
+        h.calls.clear();
+        await tester.pumpWidget(page(fps));
+        await tester.pump();
+        expect(h.methods, ['updateCameraSettings']);
+        expect(h.calls.single.arguments, {'captureId': capture['captureId'], 'fps': fps});
+        expect(h.previewId, previewId);
+        expect(tester.widget<Texture>(find.byType(Texture)).textureId, 77);
+        expect(blackPlaceholder, findsNothing);
+      }
+      await h.event(capture['viewId'], 'same stream');
+      expect(results, ['same stream']);
       await tester.pumpWidget(const SizedBox());
       await tester.pump(MLKitUtils.cameraShutdownDelay);
     });
+
+    for (final switchCamera in [false, true]) {
+      testWidgets('a visible ${switchCamera ? 'camera' : 'resolution'} change holds the frame until the replacement streams', (
+        tester,
+      ) async {
+        Widget page(CameraResolution resolution, {Camera camera = testCamera}) =>
+            app(BarcodeScanner(camera: camera, resolution: resolution, onScan: (_) {}));
+        await tester.pumpWidget(page(CameraResolution.hd));
+        await tester.pump();
+        Future<void> frame(int id, String state) async {
+          await h.send(
+            MethodCall('onPreviewState', {
+              'subscriptionId': h.previewId,
+              'description': {'textureId': id, 'width': 640, 'height': 480, 'rotationDegrees': 0, 'mirrored': false, 'state': state},
+            }),
+          );
+          await tester.pump();
+        }
+
+        await frame(77, 'streaming');
+        final preview = tester.state<FrozenPreviewState>(find.byType(FrozenPreview));
+        h.calls.clear();
+        const front = Camera(id: 'front', position: CameraPosition.front);
+        await tester.pumpWidget(switchCamera ? page(CameraResolution.hd, camera: front) : page(CameraResolution.sd));
+        await tester.runAsync(preview.retainFrame);
+        await tester.pump();
+        expect(h.methods, contains('capture'));
+        await frame(77, 'paused');
+        final image = tester.widget<RawImage>(find.byType(RawImage)).image!;
+        await frame(88, 'starting');
+        expect(blackPlaceholder, findsNothing);
+        expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(image));
+        await frame(88, 'streaming');
+        expect(find.byType(RawImage), findsNothing);
+        expect(image.debugDisposed, isTrue);
+        expect(tester.widget<Texture>(find.byType(Texture)).textureId, 88);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(MLKitUtils.cameraShutdownDelay);
+      });
+    }
 
     testWidgets('without preview or recognition the camera waits, stops and keeps its resources until release', (tester) async {
       final results = <String?>[];
@@ -507,7 +564,7 @@ void main() => group('$BarcodeScanner', () {
       await h.dispose();
     });
 
-    testWidgets('warm navigation in both directions shows the stream while capture is pending', (tester) async {
+    testWidgets('warm navigation hides the previous owner texture until the new capture is ready', (tester) async {
       final navigator = GlobalKey<NavigatorState>();
       const firstKey = ValueKey('first-scanner');
       const nextKey = ValueKey('next-scanner');
@@ -531,8 +588,8 @@ void main() => group('$BarcodeScanner', () {
       await tester.pump(const Duration(milliseconds: 350));
       final nextCover = find.descendant(of: find.byKey(nextKey), matching: blackPlaceholder);
       final nextTexture = find.descendant(of: find.byKey(nextKey), matching: find.byType(Texture));
-      expect(nextCover, findsNothing);
-      expect(tester.widget<Texture>(nextTexture).textureId, 77);
+      expect(nextCover, findsOneWidget);
+      expect(nextTexture, findsNothing);
       expect(h.methods, contains('capture'));
       started.complete();
       await tester.pump();
@@ -550,15 +607,17 @@ void main() => group('$BarcodeScanner', () {
       await tester.pump();
       final firstCover = find.descendant(of: find.byKey(firstKey), matching: blackPlaceholder);
       final firstTexture = find.descendant(of: find.byKey(firstKey), matching: find.byType(Texture));
-      expect(firstCover, findsNothing);
-      expect(tester.widget<Texture>(firstTexture).textureId, 77);
+      expect(firstCover, findsOneWidget);
+      expect(firstTexture, findsNothing);
       await tester.pump(const Duration(milliseconds: 350));
       expect(h.methods, contains('capture'));
       expect(h.methods, isNot(contains('pauseCameraMethod')));
-      expect(firstCover, findsNothing);
-      expect(tester.widget<Texture>(firstTexture).textureId, 77);
+      expect(firstCover, findsOneWidget);
+      expect(firstTexture, findsNothing);
       returned.complete();
       await tester.pump();
+      await tester.pump();
+      expect(tester.widget<Texture>(firstTexture).textureId, 77);
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(milliseconds: 300));
       await h.dispose();
@@ -733,9 +792,9 @@ void main() => group('$BarcodeScanner', () {
         await tester.pump();
         await tester.pump();
         final next = find.byKey(nextKey);
-        expect(find.descendant(of: next, matching: blackPlaceholder), cold ? findsOneWidget : findsNothing);
+        expect(find.descendant(of: next, matching: blackPlaceholder), findsOneWidget);
         expect(find.descendant(of: next, matching: find.byType(RawImage)), findsNothing);
-        expect(find.descendant(of: next, matching: find.byType(Texture)), cold ? findsNothing : findsOneWidget);
+        expect(find.descendant(of: next, matching: find.byType(Texture)), findsNothing);
         await tester.pump(const Duration(seconds: 1));
         expect(h.methods.where((method) => method == 'disposeScanner'), hasLength(cold ? 1 : 0));
         activation.complete();
@@ -746,9 +805,21 @@ void main() => group('$BarcodeScanner', () {
       });
     }
 
-    testWidgets('returning to an existing scanner retains its own image through cold startup', (tester) async {
+    testWidgets('settings changed on a different route never expose the old snapshot on return', (tester) async {
       final navigator = GlobalKey<NavigatorState>();
-      await tester.pumpWidget(MaterialApp(navigatorKey: navigator, home: Scaffold(body: scanner())));
+      final resolution = ValueNotifier(CameraResolution.hd);
+      addTearDown(resolution.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: resolution,
+              builder: (_, size, _) => BarcodeScanner(camera: testCamera, resolution: size, onScan: (_) {}),
+            ),
+          ),
+        ),
+      );
       await tester.pump();
       Future<void> showFrame(int textureId) => h.send(
         MethodCall('onPreviewState', {
@@ -781,6 +852,7 @@ void main() => group('$BarcodeScanner', () {
       await tester.pump();
       final snapshot = tester.widget<RawImage>(find.byType(RawImage, skipOffstage: false)).image;
       expect(snapshot, isNotNull);
+      resolution.value = CameraResolution.sd;
       await tester.pump(const Duration(milliseconds: 301));
       await tester.pump();
       expect(h.methods, contains('disposeScanner'));
@@ -792,9 +864,14 @@ void main() => group('$BarcodeScanner', () {
       };
       navigator.currentState!.pop();
       await tester.pump();
+      expect(find.byType(RawImage), findsNothing);
+      expect(find.byType(Texture), findsNothing);
       await tester.pump(const Duration(milliseconds: 350));
-      expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(snapshot));
-      expect(blackPlaceholder, findsNothing);
+      expect(find.byType(RawImage), findsNothing);
+      expect(snapshot!.debugDisposed, isTrue);
+      final resumed = h.calls.lastWhere((call) => call.method == 'capture');
+      expect(resumed.arguments['configuration']['resolution'], {'width': 640, 'height': 480});
+      expect(blackPlaceholder, findsOneWidget);
       await showFrame(88);
       await tester.pump();
       expect(find.byType(RawImage), findsNothing);

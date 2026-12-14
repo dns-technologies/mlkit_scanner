@@ -316,9 +316,10 @@ internal class MlkitScannerPluginTest {
             val scanner = controls.scanner
             val reply = mock(MethodChannel.Result::class.java)
             executeControl(MethodCall("updateCameraSettings", mapOf(
-                "zoomRatio" to 2.5, "torchEnabled" to true, "cropRect" to (cropArguments + ("scaleWidth" to 0.5)),
+                "fps" to 24, "zoomRatio" to 2.5, "torchEnabled" to true, "cropRect" to (cropArguments + ("scaleWidth" to 0.5)),
             )), reply)
             val order = inOrder(scanner, reply)
+            order.verify(scanner).setFrameRate(24)
             order.verify(scanner).setCropArea(fullCrop.copy(scaleWidth = 0.5))
             order.verify(scanner).setZoomRatio(2.5F)
             order.verify(scanner).setTorch(true)
@@ -343,6 +344,9 @@ internal class MlkitScannerPluginTest {
                 null,
                 mapOf("zoomRatio" to 2.0, "torchEnabled" to 1),
                 mapOf("zoomRatio" to 2.0, "cropRect" to "bad"),
+                mapOf("zoomRatio" to 2.0, "fps" to 0),
+                mapOf("fps" to -1),
+                mapOf("fps" to 1.5),
                 mapOf("zoomRatio" to "2.0"),
                 mapOf("zoomRatio" to Double.NaN),
                 mapOf("zoomRatio" to Double.MAX_VALUE),

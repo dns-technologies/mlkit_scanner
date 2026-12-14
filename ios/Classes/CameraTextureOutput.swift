@@ -3,7 +3,7 @@ import CoreVideo
 import Foundation
 
 /// Flutter texture with synchronized pixel-buffer storage and preview metadata.
-/// Owns its texture registration until disposal.
+/// Each output stream registers its texture when the first frame arrives.
 final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
     /// Flutter texture registry belonging to this engine.
     private let registry: FlutterTextureRegistry
@@ -13,8 +13,8 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
     private var pixelBuffer: CVPixelBuffer?
     /// Whether texture disposal has made the retained frame unavailable.
     private var closed = false
-    /// Registered Flutter texture identifier, assigned during initialization.
-    private(set) var textureId: Int64 = -1
+    /// Registered Flutter texture identifier while a preview is available.
+    private var textureId: Int64?
     /// Latest preview metadata published on main.
     private var lastDescription: CameraPreviewDescription?
     /// Called on the main thread with changed preview metadata, or nil when the texture is withdrawn.
@@ -23,7 +23,6 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
     init(registry: FlutterTextureRegistry) {
         self.registry = registry
         super.init()
-        textureId = registry.register(self)
     }
 
     /// Replaces the listener for future preview changes without replaying the current state.
@@ -49,6 +48,8 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
         }
         pixelBuffer = buffer
         lock.unlock()
+        let textureId = self.textureId ?? registry.register(self)
+        self.textureId = textureId
         registry.textureFrameAvailable(textureId)
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
@@ -66,11 +67,13 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
         publish(description)
     }
 
-    /// Drops the retained frame and metadata when preview is disabled.
+    /// Retires the texture before the output changes or preview is disabled.
     func clear() {
         lock.lock()
         pixelBuffer = nil
         lock.unlock()
+        if let textureId = textureId { registry.unregisterTexture(textureId) }
+        textureId = nil
         lastDescription = nil
         publish(nil)
     }
@@ -84,7 +87,6 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
         }
         closed = true
         lock.unlock()
-        registry.unregisterTexture(textureId)
         clear()
     }
 }

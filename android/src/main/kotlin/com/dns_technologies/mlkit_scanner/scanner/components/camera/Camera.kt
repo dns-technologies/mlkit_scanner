@@ -80,6 +80,9 @@ interface Camera {
      */
     fun focus(resetDelayMs: Long, x: Float, y: Float): Deferred<Unit>
 
+    /** Updates the running capture's target frame rate without replacing its outputs. */
+    fun setFrameRate(fps: Int): Deferred<Unit>
+
     /** Applies an absolute zoom ratio within the current device's supported range. */
     fun setZoomRatio(ratio: Float): Deferred<Unit>
 
@@ -88,6 +91,9 @@ interface Camera {
 
     /** Removes the active lifecycle binding while keeping camera resources reusable. */
     fun unbind()
+
+    /** Requires a frame captured after a new owner takes over an already running stream. */
+    fun refreshPreview()
 
     /** Discards the last preview frame so it cannot reappear on a future stream. */
     fun discardPreview()

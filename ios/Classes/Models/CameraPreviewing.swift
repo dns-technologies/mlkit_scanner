@@ -48,6 +48,9 @@ protocol CameraPreviewing: AnyObject {
     /// Stops capture and keeps the last frame only for a visible paused preview.
     func pauseCamera(retainPreview: Bool, completion: @escaping () -> Void)
 
+    /// Updates frame timing without disconnecting the active video output.
+    func setFrameRate(_ stream: CameraStreamOptions) throws
+
     /// Applies an absolute zoom factor to the selected camera.
     func setZoomRatio(_ value: Double) throws
 

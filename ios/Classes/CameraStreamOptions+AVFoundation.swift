@@ -21,6 +21,11 @@ extension CameraStreamOptions {
         return best
     }
 
+    /// Whether the current format can deliver the requested rate without a format switch.
+    func supportsFrameRate(_ format: AVCaptureDevice.Format) -> Bool {
+        format.videoSupportedFrameRateRanges.contains { $0.distance(to: Double(fps)) == 0 }
+    }
+
     /// Preserves the device's exact timing at fractional frame rate limits.
     func frameDuration(for format: AVCaptureDevice.Format) -> CMTime {
         guard let range = closestRange(in: format, to: Double(fps)) else { return .invalid }

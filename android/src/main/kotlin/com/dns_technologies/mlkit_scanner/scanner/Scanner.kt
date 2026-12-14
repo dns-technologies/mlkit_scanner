@@ -109,6 +109,7 @@ internal class Scanner(
         cancelOperation()
         pauseScan()
 
+        if (view !== target && camera.isReady) camera.refreshPreview()
         view = target
         camera.updateGeometry(target.size)
     }
@@ -142,6 +143,7 @@ internal class Scanner(
         captureControls = job
         try {
             val previous = appliedConfiguration
+            if (controls == ControlState.Interrupted) control(id) { camera.setFrameRate(configuration.stream.fps) }
             // Focus reset can wait for a camera frame; apply framing before that wait.
             if (previous?.zoomRatio != configuration.zoomRatio)
                 control(id) { camera.setZoomRatio(configuration.zoomRatio) }
@@ -158,6 +160,12 @@ internal class Scanner(
         } finally {
             if (captureControls === job) captureControls = null
         }
+    }
+
+    /** Updates the frame rate while keeping recognition and preview subscriptions active. */
+    suspend fun setFrameRate(fps: Int) = updateControl { id ->
+        control(id) { camera.setFrameRate(fps) }
+        confirmedConfiguration = confirmedConfiguration?.let { it.copy(stream = it.stream.copy(fps = fps)) }
     }
 
     /** Sets the absolute zoom ratio and waits for the camera to acknowledge the change. */

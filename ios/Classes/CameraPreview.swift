@@ -245,6 +245,8 @@ final class CameraPreview: NSObject, CameraPreviewing {
             var failure: Error?
             do {
                 try self.setCamera(settings.camera)
+                self.receiver?.close()
+                self.receiver = nil
                 try self.configureStream(settings.stream)
                 self.updateGeometry(geometry)
                 self.setCropArea(settings.cropRect)
@@ -253,6 +255,8 @@ final class CameraPreview: NSObject, CameraPreviewing {
                 try self.setFlash(settings.torchEnabled)
             } catch { failure = error }
             DispatchQueue.main.async {
+                guard request.active, !self.closed else { return }
+                self.output.clear()
                 self.finish(request, error: failure)
             }
         }
@@ -261,15 +265,36 @@ final class CameraPreview: NSObject, CameraPreviewing {
     /// Applies a format and its frame duration together on the session queue.
     private func configureStream(_ stream: CameraStreamOptions) throws {
         guard let session = session else { throw MlKitPluginError.cameraIsNotInitialized }
-        receiver?.close()
-        receiver = nil
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         try withCamera(message: "Failed to configure camera stream") { device in
             if let format = stream.closestFormat(in: device.formats) {
                 device.activeFormat = format
             }
-            let duration = stream.frameDuration(for: device.activeFormat)
+            self.applyFrameDuration(stream, to: device)
+        }
+    }
+
+    /// Keeps the video output, receiver and preview texture connected during a rate change.
+    func setFrameRate(_ stream: CameraStreamOptions) throws {
+        try sync {
+            guard let camera = camera else { throw MlKitPluginError.cameraIsNotInitialized }
+            guard stream.supportsFrameRate(camera.activeFormat) else {
+                return try configureStream(stream)
+            }
+            try withCamera(message: "Failed to update camera frame rate") { device in
+                self.applyFrameDuration(stream, to: device)
+            }
+        }
+    }
+
+    /// Expands the allowed duration interval before tightening it to the requested rate.
+    private func applyFrameDuration(_ stream: CameraStreamOptions, to device: AVCaptureDevice) {
+        let duration = stream.frameDuration(for: device.activeFormat)
+        if CMTimeCompare(duration, device.activeVideoMaxFrameDuration) > 0 {
+            device.activeVideoMaxFrameDuration = duration
+            device.activeVideoMinFrameDuration = duration
+        } else {
             device.activeVideoMinFrameDuration = duration
             device.activeVideoMaxFrameDuration = duration
         }

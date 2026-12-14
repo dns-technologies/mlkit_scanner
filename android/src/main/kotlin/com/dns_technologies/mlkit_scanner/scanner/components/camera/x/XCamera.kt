@@ -16,7 +16,9 @@ import android.util.Size
 import android.view.Display
 import android.view.Surface
 import androidx.annotation.MainThread
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera as AndroidXCamera
 import androidx.camera.core.CameraState as AndroidXCameraState
@@ -146,13 +148,20 @@ internal class XCamera(
             is Suspended -> current.start
         }
         if (active != null && active.selection == selection) {
+            val current = binding
+            if (current != null && current.isReady &&
+                active.stream.copy(fps = stream.fps, previewEnabled = stream.previewEnabled) == stream &&
+                (active.stream.previewEnabled == stream.previewEnabled || current.switchPreview(stream))
+            ) return current.setFrameRate(stream.fps)
             if (active.stream == stream) return readiness
-            if (active.stream.copy(previewEnabled = stream.previewEnabled) == stream &&
-                binding?.switchPreview(stream) == true
-            ) return readiness
         }
+        val retained = (state as? Idle)?.outputs
         if (active != null) stopBinding(Idle())
-        if (stream.previewEnabled) output.enable() else discardPreview()
+        // A replaced binding must not sample pixels queued by the previous camera or size.
+        if (active != null || retained?.let { it.selection != selection || it.stream != stream } == true || !stream.previewEnabled) {
+            discardPreview()
+        }
+        if (stream.previewEnabled) output.enable()
         return startBinding(Start(lifecycleOwner, analysisExecutor, onAvailabilityChanged, onError, selection, stream), switching = active != null)
     }
 
@@ -292,6 +301,8 @@ internal class XCamera(
     override fun focus(resetDelayMs: Long, x: Float, y: Float): Deferred<Unit> =
         requireBinding().focus(resetDelayMs, x, y)
 
+    override fun setFrameRate(fps: Int): Deferred<Unit> = requireBinding().setFrameRate(fps)
+
     override fun setZoomRatio(ratio: Float): Deferred<Unit> {
         val camera = requireBinding().camera
         val zoom = camera.cameraInfo.zoomState.value ?: throw PluginError.CameraIsNotInitialized
@@ -315,6 +326,8 @@ internal class XCamera(
 
     /** Returns the active binding or reports an uninitialized scanner. */
     private fun requireBinding() = binding ?: throw PluginError.CameraIsNotInitialized
+
+    override fun refreshPreview() = output.refresh()
 
     override fun discardPreview() = output.discard()
 
@@ -457,6 +470,10 @@ internal class XCamera(
         private val preview = outputs.preview
         private val analysis = outputs.analysis
         private val supportsPointFocus = outputs.target.supportsPointFocus
+        /** Camera2 request overrides owned by this binding, created only for live FPS changes. */
+        private var frameRateControl: Camera2CameraControl? = null
+        /** Last acknowledged exposure range, invalidated when Camera2 closes the device. */
+        private var appliedRange = closestFrameRate(outputs.stream.fps, outputs.target.frameRates)
         /** Last delivered state used to suppress duplicate readiness notifications. */
         private var availability: CameraAvailability? = null
         /** Whether binding setup is complete and camera availability can be reported. */
@@ -492,6 +509,27 @@ internal class XCamera(
             publishAvailability()
         }
 
+        /** Replaces only the exposure range on the current repeating request. */
+        fun setFrameRate(fps: Int): Deferred<Unit> {
+            start.stream = start.stream.copy(fps = fps)
+            val range = closestFrameRate(fps, outputs.target.frameRates)
+            if (range == null || range == appliedRange) return CompletableDeferred(Unit)
+            appliedRange = null
+            val change = cameraCall("Failed to set camera frame rate to $fps") {
+                val control = frameRateControl ?: Camera2CameraControl.from(camera.cameraControl).also { frameRateControl = it }
+                val options = CaptureRequestOptions.Builder()
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+                    .build()
+                control.addCaptureRequestOptions(options)
+            }
+            change.invokeOnCompletion { error ->
+                if (error == null) mainExecutor.execute {
+                    if (binding === this && isReady) appliedRange = range
+                }
+            }
+            return change
+        }
+
         /** Stops or resumes an existing preview without unbinding the camera or analysis use case. */
         fun switchPreview(stream: CameraStreamOptions): Boolean {
             if (preview == null || !isReady) return false
@@ -513,6 +551,7 @@ internal class XCamera(
         fun detach() {
             camera.cameraInfo.cameraState.removeObserver(observer)
             analyzer = null
+            frameRateControl?.clearCaptureRequestOptions()
             outputs.unbind(provider)
             output.pause()
             start.onAvailability(CameraAvailability.Closed())
@@ -615,6 +654,7 @@ internal class XCamera(
             if (next == CameraAvailability.Open) {
                 if (readiness.isCancelled) readiness = CompletableDeferred()
             } else {
+                if (frameRateControl != null) appliedRange = null
                 if (readiness.isCompleted) readiness = CompletableDeferred()
                 val closed = next as CameraAvailability.Closed
                 if (closed.errorCode != null) readiness.completeExceptionally(

@@ -152,10 +152,12 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
 
     /// Applies a batch of camera controls. Invalid arguments leave all controls unchanged.
     private func applyCameraSettings(_ values: [String: Any]) throws {
+        let fps = values.keys.contains("fps") ? try CameraStreamOptions.requireFrameRate(values) : nil
         let zoom = values.keys.contains("zoomRatio") ? try values.requireFiniteDouble("zoomRatio") : nil
         let torch = values.keys.contains("torchEnabled") ? try values.requireBoolean("torchEnabled") : nil
         let crop = values.keys.contains("cropRect") ? try CropRect(arguments: values.requireMap("cropRect")) : nil
 
+        if let fps = fps { try scanner.setFrameRate(fps) }
         if let crop = crop { try scanner.setCropArea(cropRect: crop) }
         if let zoom = zoom { try scanner.setZoomRatio(value: zoom) }
         if let torch = torch { try scanner.setTorch(enabled: torch) }

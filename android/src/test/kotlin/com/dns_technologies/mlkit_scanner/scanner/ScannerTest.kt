@@ -455,6 +455,8 @@ internal class ScannerTest {
 
             override fun focus(resetDelayMs: Long, x: Float, y: Float): Deferred<Unit> = completedControl()
 
+            override fun setFrameRate(fps: Int): Deferred<Unit> = completedControl()
+
             override fun setZoomRatio(ratio: Float): Deferred<Unit> {
                 val result = completedControl()
                 zoomRatioValues += ratio
@@ -472,6 +474,7 @@ internal class ScannerTest {
                 return CompletableDeferred(Unit)
             }
 
+            override fun refreshPreview() = Unit
             override fun discardPreview() = Unit
 
             override fun unbind() {
@@ -1002,6 +1005,7 @@ internal class ScannerTest {
             val f = Fixture()
             try {
                 f.activate()
+                f.scanner.setFrameRate(15)
                 f.scanner.setZoomRatio(2F)
                 f.scanner.setTorch(true)
                 f.scanner.startScan(0)
@@ -1015,6 +1019,7 @@ internal class ScannerTest {
                 f.emitFrame()
                 f.drain()
                 assertTrue(f.results.isEmpty())
+                verify(f.camera).setFrameRate(15)
                 verify(f.camera).setZoomRatio(2F)
                 zoom.complete(Unit)
                 verify(f.camera).resetFocus()
@@ -1408,6 +1413,7 @@ internal class ScannerTest {
                     timers += it.getArgument<Runnable>(0); delays += it.getArgument<Long>(1); true
                 }.`when`(handler).postDelayed(anyValue(), anyLong())
                 doAnswer { timers.remove(it.getArgument<Runnable>(0)); null }.`when`(handler).removeCallbacks(anyValue())
+                doReturn(CompletableDeferred(Unit)).`when`(camera).setFrameRate(org.mockito.ArgumentMatchers.anyInt())
                 doReturn(CompletableDeferred(Unit)).`when`(camera).resetFocus()
                 doAnswer { cameraTorch }.`when`(camera).torchEnabled
                 doAnswer { cameraTorch = it.getArgument(0); CompletableDeferred(Unit) }.`when`(camera).setTorch(anyBoolean())

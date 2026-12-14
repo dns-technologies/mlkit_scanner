@@ -59,6 +59,7 @@ final class ScannerTests: XCTestCase {
         var zooms: [Double] = []; var pauses = 0; var disposals = 0
         var retainedPreview: Bool?
         var previewStates: [Bool] = []
+        var frameRates: [Int32] = []
         var torches: [Bool] = []; var focusResets = 0; var preparations = 0
         var geometries: [CGSize] = []
         var initializedCameras: [CameraData] = []
@@ -91,6 +92,7 @@ final class ScannerTests: XCTestCase {
             retainedPreview = retainPreview
             completion()
         }
+        func setFrameRate(_ stream: CameraStreamOptions) throws { frameRates.append(stream.fps) }
         func setZoomRatio(_ value: Double) throws {
             if let error = zoomError { throw error }
             zooms.append(value)
@@ -154,8 +156,25 @@ final class ScannerTests: XCTestCase {
         settings["previewEnabled"] = true
         try capture()
         XCTAssertEqual(f.allocations, 1)
-        XCTAssertEqual(f.camera.preparations, 3)
+        XCTAssertEqual(f.camera.preparations, 2)
+        XCTAssertEqual(f.camera.frameRates, [15])
         XCTAssertEqual(f.camera.previewStates, [true, true, true, false, true])
+    }
+
+    func testLiveFrameRateKeepsPreviewAndRecognitionAndRestoresNextOwnerSettings() throws {
+        let f = Fixture()
+        defer { f.runtime.release() }
+        try f.capture(1)
+        try f.runtime.startScan(delay: 0)
+        let subscription = try XCTUnwrap(f.analyzer.subscription)
+        try f.runtime.setFrameRate(15)
+        XCTAssertTrue(f.analyzer.subscription === subscription)
+        XCTAssertEqual(f.camera.frameRates, [15])
+        XCTAssertEqual(f.camera.preparations, 1)
+        XCTAssertEqual(f.camera.previewStates, [true])
+        XCTAssertEqual(f.camera.pauses, 0)
+        try f.capture(2)
+        XCTAssertEqual(f.camera.frameRates, [15, 30])
     }
 
     func testStopAndResumeWithoutPreviewPreservesCameraResources() throws {

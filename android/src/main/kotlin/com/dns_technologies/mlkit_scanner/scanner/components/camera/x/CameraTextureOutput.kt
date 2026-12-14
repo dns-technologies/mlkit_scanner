@@ -150,6 +150,14 @@ internal class CameraTextureOutput(
     /** Identity of a surface and camera-open interval awaiting its first completed capture. */
     class FirstFrame
 
+    /** Starts a new first-frame check on a warm stream without replacing its surface. */
+    fun refresh() {
+        if (closed || !cameraOpen || request == null) return
+        state = CameraPreviewState.Starting
+        awaitedFrame = FirstFrame()
+        emit()
+    }
+
     /** Pauses preview delivery while retaining the last available frame. */
     fun pause() {
         if (closed) return

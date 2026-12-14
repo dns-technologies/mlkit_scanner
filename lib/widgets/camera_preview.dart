@@ -29,6 +29,7 @@ class CameraPreview extends StatelessWidget {
     // Streaming metadata allows the live texture to be displayed.
     // FrozenPreview keeps this widget's own paused snapshot independently.
     ready: description?.status == ScannerPreviewStatus.streaming,
+    textureId: description?.textureId,
     onError: onError ?? _reportError,
     canRetainFrame: canRetainFrame,
     child: _buildTexture(),

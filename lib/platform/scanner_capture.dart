@@ -125,6 +125,11 @@ class ScannerCaptureSession {
 
   /// Activates the requested camera with its viewport, controls and recognition settings.
   Future<void> _activate(ScannerConfiguration desired) async {
+    final previous = _appliedCamera;
+    if (previous != null && desired.replacesPreview(previous)) {
+      await resources.retain(consumer);
+      if (!active || !consumer.configuration.needsFrames) return;
+    }
     final selected = desired.camera;
     final geometry = consumer.geometry;
     _stoppedId = null;
@@ -262,11 +267,12 @@ class ScannerCaptureSession {
     if (!applied.hasSameCameraSettings(desired)) {
       final torchChanged = applied.torchEnabled != desired.torchEnabled;
       final hasTorch = desired.camera.hasTorch;
+      final fps = applied.fps != desired.fps ? desired.fps : null;
       final zoom = applied.zoomRatio != desired.zoomRatio ? desired.zoomRatio : null;
       final crop = !applied.hasSameCrop(desired) ? desired.effectiveCropRect : null;
       final torch = torchChanged && hasTorch ? desired.torchEnabled : null;
-      if (zoom != null || crop != null || torch != null) {
-        await channel.updateCameraSettings(captureId: id, zoomRatio: zoom, torchEnabled: torch, cropRect: crop);
+      if (fps != null || zoom != null || crop != null || torch != null) {
+        await channel.updateCameraSettings(captureId: id, fps: fps, zoomRatio: zoom, torchEnabled: torch, cropRect: crop);
       }
       _appliedCamera = desired;
       if (torchChanged && !hasTorch && desired.torchEnabled) await _reportUnsupportedTorch();

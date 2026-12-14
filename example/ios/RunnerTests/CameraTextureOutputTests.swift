@@ -27,13 +27,15 @@ final class CameraTextureOutputTests: XCTestCase {
         texture.clear()
         XCTAssertNil(texture.copyPixelBuffer())
         XCTAssertNil(descriptions[3])
+        XCTAssertEqual(registry.removed, [42])
         texture.present(frame)
         XCTAssertEqual(descriptions[4]?.state, .streaming)
+        XCTAssertEqual(descriptions[4]?.textureId, 43)
         texture.dispose(); texture.dispose()
         XCTAssertNil(texture.copyPixelBuffer())
         XCTAssertEqual(descriptions.count, 6)
         XCTAssertNil(descriptions[5])
-        XCTAssertEqual(registry.removed, [42])
+        XCTAssertEqual(registry.removed, [42, 43])
     }
     func testLateFrameCannotRepopulateDisposedTexture() throws {
         let registry = RecordingTextureRegistry()
@@ -50,7 +52,7 @@ final class RecordingTextureRegistry: NSObject, FlutterTextureRegistry {
     var registered: [FlutterTexture] = []
     var frames: [Int64] = []
     var removed: [Int64] = []
-    func register(_ texture: FlutterTexture) -> Int64 { registered.append(texture); return 42 }
+    func register(_ texture: FlutterTexture) -> Int64 { registered.append(texture); return 42 + Int64(removed.count) }
     func textureFrameAvailable(_ textureId: Int64) { frames.append(textureId) }
     func unregisterTexture(_ textureId: Int64) { removed.append(textureId); registered.removeAll() }
 }

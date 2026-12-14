@@ -13,6 +13,8 @@ import android.util.Range
 import android.util.Size
 import android.view.Surface
 import androidx.camera.camera2.impl.Camera2ImplConfig
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.core.CameraControl
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
@@ -103,6 +105,57 @@ internal class XCameraTest {
             f.start(stream = stream)
             assertTrue(f.camera.isReady)
             assertNotNull(f.analyzerOrNull())
+        }
+
+        @Test fun `live FPS changes only the repeating request and waits for Camera2 acknowledgment`() = withCameraFixture { f ->
+            f.targets[0] = CameraTarget(testCamera, CameraSelector.DEFAULT_BACK_CAMERA,
+                frameRates = listOf(Range(15, 15), Range(15, 30), Range(30, 30)))
+            f.start()
+            val analyzer = f.analyzer()
+            val preview = f.groups.single().useCases.filterIsInstance<Preview>().single()
+            val control = mock(Camera2CameraControl::class.java)
+            val ack = CameraTestFuture<Void?>()
+            val rates = mutableListOf<Range<Int>?>()
+            doAnswer {
+                val options = it.getArgument<CaptureRequestOptions>(0)
+                rates += options.getCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+                ack
+            }.`when`(control).addCaptureRequestOptions(XCameraFixture.anyValue())
+            mockStatic(Camera2CameraControl::class.java).use { interop ->
+                interop.`when`<Camera2CameraControl> { Camera2CameraControl.from(f.control) }.thenReturn(control)
+                val result = f.camera.setFrameRate(14)
+                assertFalse(result.isCompleted)
+                assertEquals(listOf(Range(15, 15)), rates)
+                ack.complete(null)
+                ShadowLooper.idleMainLooper()
+                assertTrue(result.isCompleted && !result.isCancelled)
+                f.start(stream = testConfiguration.stream.copy(fps = 14))
+                assertEquals(1, f.groups.size)
+                assertSame(analyzer, f.analyzer())
+                assertNotNull(preview.surfaceProvider)
+                assertTrue(f.camera.setFrameRate(15).isCompleted)
+                assertEquals(1, rates.size)
+                f.start(stream = testConfiguration.stream.copy(fps = 30))
+                assertEquals(1, f.groups.size)
+                assertEquals(Range(30, 30), rates.last())
+                f.camera.unbind()
+                verify(control).clearCaptureRequestOptions()
+            }
+        }
+
+        @Test fun `resolution change retires the previous texture only after CameraX returns the old surface`() = withCameraFixture { f ->
+            f.start()
+            val preview = f.groups.single().useCases.filterIsInstance<Preview>().single()
+            val first = PreviewSurfaceRequest()
+            preview.surfaceProvider!!.onSurfaceRequested(first.request)
+            f.nextProducer = mock(TextureRegistry.SurfaceProducer::class.java)
+            f.start(stream = testConfiguration.stream.copy(width = 640, height = 480))
+            verify(f.producer, never()).release()
+            assertNull(f.previews.last())
+            verify(f.nextProducer).setCallback(any())
+            first.finish()
+            verify(f.producer).release()
+            verify(f.nextProducer, never()).release()
         }
 
         @Test fun `resume reuses the configured outputs after closing the device`() = withCameraFixture { f ->

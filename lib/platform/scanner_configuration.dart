@@ -120,12 +120,15 @@ class ScannerConfiguration {
 
   /// Compares controls that can change together without camera activation.
   bool hasSameCameraSettings(ScannerConfiguration other) =>
-      _sameNumber(zoomRatio, other.zoomRatio) && torchEnabled == other.torchEnabled && hasSameCrop(other);
+      fps == other.fps && _sameNumber(zoomRatio, other.zoomRatio) && torchEnabled == other.torchEnabled && hasSameCrop(other);
+
+  /// Whether a visible preview needs a replacement camera or output size.
+  bool replacesPreview(ScannerConfiguration other) =>
+      previewEnabled && other.previewEnabled && (resolution != other.resolution || !mapEquals(camera.selection, other.camera.selection));
 
   /// Whether the camera and recognizer can continue without another capture request.
   bool hasSameCapture(ScannerConfiguration other) =>
       camera == other.camera &&
-      fps == other.fps &&
       resolution == other.resolution &&
       previewEnabled == other.previewEnabled &&
       setEquals(barcodeFormats, other.barcodeFormats);

@@ -106,6 +106,23 @@ internal class CameraTextureOutputTest {
         assertEquals(CameraPreviewState.Paused, f.events.last()!!.state)
         f.output.dispose(); second.finish()
     }
+    @Test fun `a warm owner needs its own completed frame on the same surface`() {
+        val f = Fixture()
+        val request = f.request()
+        f.output.onSurfaceRequested(request.request)
+        f.output.cameraAvailable(true)
+        val previous = requireNotNull(f.output.awaitedFrame)
+        f.output.frameCaptured(previous)
+        f.output.refresh()
+        f.output.frameCaptured(previous)
+        assertEquals(CameraPreviewState.Starting, f.events.last()?.state)
+        f.output.frameCaptured(requireNotNull(f.output.awaitedFrame))
+        assertEquals(CameraPreviewState.Streaming, f.events.last()?.state)
+        verify(request.request, never()).invalidate()
+        f.output.dispose()
+        request.finish()
+    }
+
     @Test fun `closed camera invalidates pending confirmation even when it reopens on same surface`() {
         val f = Fixture()
         val request = f.request()

@@ -5,7 +5,7 @@ struct CameraStreamOptions: Equatable {
     /// Target dimensions in sensor pixels.
     let resolution: CGSize
     /// Target camera frames per second.
-    let fps: Int32
+    var fps: Int32
     /// Whether to forward camera frames to Flutter.
     let previewEnabled: Bool
 
@@ -17,10 +17,14 @@ struct CameraStreamOptions: Equatable {
             throw MlKitPluginError.invalidArguments
         }
         resolution = CGSize(width: width, height: height)
-        let rate = try values.requireInt("fps")
-        guard let rate = Int32(exactly: rate), rate > 0 else { throw MlKitPluginError.invalidArguments }
-        fps = rate
+        fps = try Self.requireFrameRate(values)
         previewEnabled = try values.requireBoolean("previewEnabled")
+    }
+
+    /// Validates the integer target used as a video time scale.
+    static func requireFrameRate(_ values: [String: Any]) throws -> Int32 {
+        guard let rate = Int32(exactly: try values.requireInt("fps")), rate > 0 else { throw MlKitPluginError.invalidArguments }
+        return rate
     }
 }
 
@@ -35,7 +39,7 @@ struct ScannerConfiguration: Equatable {
     /// Selected camera or physical lens for this capture.
     let camera: CameraData
     /// Output settings for this capture.
-    let stream: CameraStreamOptions
+    private(set) var stream: CameraStreamOptions
     /// Bit mask of the 13 supported formats, or zero to recognize all formats.
     let barcodeFormats: Int
 
@@ -51,7 +55,8 @@ struct ScannerConfiguration: Equatable {
     }
 
     /// Records only settings acknowledged by the camera.
-    mutating func apply(zoomRatio: Double? = nil, torchEnabled: Bool? = nil, cropRect: CropRect? = nil) {
+    mutating func apply(zoomRatio: Double? = nil, torchEnabled: Bool? = nil, cropRect: CropRect? = nil, fps: Int32? = nil) {
+        if let fps = fps { stream.fps = fps }
         if let zoomRatio = zoomRatio { self.zoomRatio = zoomRatio }
         if let torchEnabled = torchEnabled { self.torchEnabled = torchEnabled }
         if let cropRect = cropRect { self.cropRect = cropRect }

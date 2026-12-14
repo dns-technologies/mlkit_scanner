@@ -380,8 +380,9 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
         let id = capture(plugin, viewId: 42)
         XCTAssertNil(call(plugin, "updateCameraSettings", [
-            "captureId": id, "zoomRatio": 2.5, "torchEnabled": true, "cropRect": testCropArguments(scaleWidth: 0.5),
+            "captureId": id, "fps": 24, "zoomRatio": 2.5, "torchEnabled": true, "cropRect": testCropArguments(scaleWidth: 0.5),
         ]))
+        XCTAssertEqual(camera.frameRate, 24)
         XCTAssertEqual(camera.zoomRatio, 2.5)
         XCTAssertEqual(camera.torchEnabled, true)
         XCTAssertEqual(camera.cropRect?.scaleWidth, 0.5)
@@ -405,6 +406,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
             ["zoomRatio": 2.0, "torchEnabled": 1], ["zoomRatio": 2.0, "cropRect": "bad"],
             ["zoomRatio": "2.0"], ["zoomRatio": Double.nan], ["zoomRatio": true],
             ["torchEnabled": NSNull()], ["cropRect": NSNull()],
+            ["zoomRatio": 2.0, "fps": 0], ["fps": -1], ["fps": 1.5], ["fps": Int64(Int32.max) + 1],
         ]
         for var arguments in invalid {
             arguments["captureId"] = id
@@ -479,6 +481,7 @@ private final class TestBinaryMessenger: NSObject, FlutterBinaryMessenger {
 }
 
 private final class PluginTestCamera: CameraPreviewing {
+    var frameRate: Int32?
     var zoomRatio: Double?
     var torchEnabled: Bool?
     var cropRect: CropRect?
@@ -500,6 +503,7 @@ private final class PluginTestCamera: CameraPreviewing {
     func focus(locked: Bool) throws {}
     func resumeCamera(previewEnabled: Bool, completion: @escaping (Error?) -> Void) { if holdResume { pendingResume = completion } else { completion(nil) } }
     func pauseCamera(retainPreview: Bool, completion: @escaping () -> Void) { completion() }
+    func setFrameRate(_ stream: CameraStreamOptions) throws { frameRate = stream.fps }
     func setZoomRatio(_ value: Double) throws {
         if let error = error { throw error }
         zoomRatio = value

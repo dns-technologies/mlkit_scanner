@@ -30,8 +30,8 @@ See [Migration from the controller API](README.md#migration-from-the-controller-
 - Add `MLKitUtils.cameraShutdownDelay` (300 ms by default) for disposing scanner resources after capture release. A new capture cancels shutdown. Backgrounding the app stops camera work immediately.
 - Keep a new paused scanner idle until resume, even when it replaces a scanner with a live camera.
 - Freeze the last visible frame on `cameraPaused` and stop both streaming and recognition. Retain scanner resources throughout the pause and apply the latest settings on resume.
-- Preserve each widget's own preview across pause and navigation, including cold restarts. Await pending image copies before camera handoff or disposal, and release saved images when live preview resumes or the widget is disposed.
-- Show live shared preview during capture handoff and settings updates; hide missing, starting or stopped output behind a black cover until streaming begins.
+- Keep the last painted frame visible during manual pause and camera or resolution changes. Wait for pending copies before replacing or disposing of camera outputs.
+- Discard stale snapshots when a scanner takes ownership again and wait for a fresh frame before showing the preview.
 - Fix capture, release and pause/resume races, including cancelled captures waiting for hardware shutdown; reject late scan and torch events from previous owners.
 - Fix excessive portrait preview magnification on Android and align crop and focus coordinates with the visible preview, including rotation and front-camera mirroring.
 - Preserve Android camera permission requests across Activity recreation and complete pending requests on final detach.

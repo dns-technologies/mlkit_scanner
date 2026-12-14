@@ -30,7 +30,8 @@ void main() => group('$ScannerConfiguration', () {
     expect(config.hasSameCapture(config.copyWith(zoomRatio: 2)), isTrue);
     expect(config.hasSameCapture(config.copyWith(resolution: const CameraResolution.custom(width: 1920, height: 1080))), isTrue);
     expect(config.hasSameCapture(config.copyWith(resolution: CameraResolution.sd)), isFalse);
-    expect(config.hasSameCapture(config.copyWith(fps: 30)), isFalse);
+    expect(config.hasSameCapture(config.copyWith(fps: 30)), isTrue);
+    expect(config.hasSameCameraSettings(config.copyWith(fps: 30)), isFalse);
     expect(config.hasSameCapture(config.copyWith(previewEnabled: true)), isFalse);
     expect(() => config.copyWith(fps: 0).validate(TargetPlatform.iOS), throwsRangeError);
     expect(

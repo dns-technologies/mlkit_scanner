@@ -192,9 +192,10 @@ final class MlKitChannel {
 
   /// Applies a batch of camera controls without restarting the preview.
   /// Omitted controls keep their current values. Completion covers all requested changes.
-  Future<void> updateCameraSettings({required String captureId, double? zoomRatio, bool? torchEnabled, CropRect? cropRect}) =>
+  Future<void> updateCameraSettings({required String captureId, int? fps, double? zoomRatio, bool? torchEnabled, CropRect? cropRect}) =>
       _invokeVoidMethod('updateCameraSettings', {
         'captureId': captureId,
+        if (fps != null) 'fps': fps,
         if (zoomRatio != null) 'zoomRatio': zoomRatio,
         if (torchEnabled != null) 'torchEnabled': torchEnabled,
         if (cropRect != null) 'cropRect': cropRect.toJson(),

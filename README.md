@@ -232,6 +232,12 @@ supported sizes and the closest available frame rate or range. Android may
 negotiate different actual sizes for preview and analysis. The camera frame
 rate is independent of ML Kit processing time and `scanDelay`.
 
+Changing only `fps` keeps the current preview texture and recognition subscription.
+Some devices may briefly interrupt frame delivery when switching capture formats.
+Switching cameras or changing `resolution` reconfigures the camera outputs.
+A visible scanner keeps its last painted frame until the replacement stream
+delivers its first frame.
+
 With `previewEnabled: false`, the native camera stops sending preview frames
 to Flutter and discards the last preview frame. When you enable preview again,
 the background stays black until a fresh frame is available. Recognition and
@@ -704,15 +710,15 @@ for resume, even if another scanner is still using the camera. This also applies
 when changing the key. Returning to a paused scanner keeps its own frozen
 image visible and waits until resume before requesting the camera again.
 
-Each widget saves its own image before releasing capture, including when hidden
-behind a page without a scanner. Returning to that widget keeps its image visible
-through a cold startup, until a live stream is available. A newly created widget
-has no saved image: it immediately shows a warm live stream, or a black cover while
-waiting for cold startup. It never uses a stopped shared texture as its snapshot.
-If no camera frame has been painted yet, there is no image to retain. Retention
-failures are reported through `onError`; a saved image is not guaranteed in that case.
-Camera handoff and resource disposal wait for pending image copies. Saved images
-are released when live preview resumes or their widget is disposed.
+A scanner can keep its own snapshot while another route takes over. When it
+requests capture again, it drops that snapshot and waits for a fresh frame.
+This also applies after changing camera settings on a different screen.
+Turning preview off discards the frame immediately.
+
+If the scanner has not painted a frame yet, the preview stays black until one
+arrives. Image retention failures are reported through `onError`. Switching
+outputs and releasing resources wait for pending copies. The widget releases
+its saved image when the replacement stream is ready or the widget is disposed.
 
 Cold startup, camera switching, permission dialogs and renderer behavior still
 take time. Capture completion does not measure Flutter's first rendered frame.

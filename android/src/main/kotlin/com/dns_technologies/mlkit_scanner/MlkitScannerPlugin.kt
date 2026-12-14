@@ -239,10 +239,13 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
      * A change of owner cancels any remaining controls.
      */
     private suspend fun applyCameraSettings(values: Map<*, *>, current: () -> Scanner) {
+        val fps = if ("fps" in values) values.requireInt("fps") else null
+        if (fps != null && fps <= 0) throw PluginError.InvalidArguments
         val zoom = if ("zoomRatio" in values) values.requireFiniteFloat("zoomRatio") else null
         val torch = if ("torchEnabled" in values) values.requireBoolean("torchEnabled") else null
         val crop = if ("cropRect" in values) RecognizeVisorCropRect.fromMap(values.requireMap("cropRect")) else null
 
+        if (fps != null) current().setFrameRate(fps)
         if (crop != null) current().setCropArea(crop)
         if (zoom != null) current().setZoomRatio(zoom)
         if (torch != null) current().setTorch(torch)

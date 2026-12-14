@@ -190,6 +190,14 @@ final class Scanner {
         appliedConfiguration?.apply(torchEnabled: enabled)
     }
 
+    /// Changes the timing of the current stream without replacing its receiver.
+    func setFrameRate(_ fps: Int32) throws {
+        guard var stream = appliedConfiguration?.stream else { throw MlKitPluginError.cameraIsNotInitialized }
+        stream.fps = fps
+        try control { try $0.setFrameRate(stream) }
+        appliedConfiguration?.apply(fps: fps)
+    }
+
     /// Applies an absolute zoom factor to the selected camera.
     func setZoomRatio(value: Double) throws {
         try control {
@@ -339,8 +347,7 @@ final class Scanner {
     /// Prepares the camera, applying only settings that differ from acknowledged values.
     private func prepare(_ request: Capture, camera: CameraPreviewing, completion: @escaping (Error?) -> Void) {
         guard let previous = appliedConfiguration, previous.camera == request.configuration.camera,
-              previous.stream.resolution == request.configuration.stream.resolution,
-              previous.stream.fps == request.configuration.stream.fps else {
+              previous.stream.resolution == request.configuration.stream.resolution else {
             appliedConfiguration = nil
             camera.prepare(request.configuration, geometry: request.size, completion: completion)
             return
@@ -349,6 +356,7 @@ final class Scanner {
         let geometryChanged = appliedGeometry != request.size
         appliedConfiguration = nil
         do {
+            if previous.stream.fps != next.stream.fps { try camera.setFrameRate(next.stream) }
             if geometryChanged { camera.updateGeometry(request.size) }
             if previous.cropRect != next.cropRect { camera.setCropArea(next.cropRect) }
             if previous.zoomRatio != next.zoomRatio { try camera.setZoomRatio(next.zoomRatio) }

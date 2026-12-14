@@ -163,7 +163,10 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
   late final BarcodeScannerController _controller;
 
   /// Key for saving this session's last painted preview before a camera handoff.
-  final _previewKey = GlobalKey<FrozenPreviewState>();
+  var _previewKey = GlobalKey<FrozenPreviewState>();
+
+  /// Texture that belonged to the previous owner when this capture started.
+  int? _previousTextureId;
 
   /// Whether the app lifecycle and ticker mode allow this scanner to keep the camera active.
   bool _active = false;
@@ -207,6 +210,13 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
 
   /// Refreshes preview and focus feedback after an ownership change.
   void _onCaptureStateChanged() {
+    // A returning route must not inherit its old snapshot or a pending frame copy.
+    if (_controller.captureState.value == ScannerCaptureState.starting) {
+      _previewKey = GlobalKey<FrozenPreviewState>();
+      _previousTextureId = _controller.preview?.value?.textureId;
+    } else {
+      _previousTextureId = null;
+    }
     // A different scanner can take ownership while its route is being built.
     // Update this route's feedback after that build, without delaying capture.
     if (WidgetsBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
@@ -244,7 +254,7 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
                 valueListenable: preview,
                 builder:
                     (context, preview, _) => CameraPreview(
-                      description: preview,
+                      description: preview?.textureId == _previousTextureId ? null : preview,
                       frameKey: _previewKey,
                       canRetainFrame: () => _controller.isCurrent,
                       paused: _controller.previewPaused,
