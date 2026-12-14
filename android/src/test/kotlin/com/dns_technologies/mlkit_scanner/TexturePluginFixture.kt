@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testCamera
 import android.os.Looper
 import com.dns_technologies.mlkit_scanner.scanner.Scanner
 import io.flutter.plugin.common.BinaryMessenger
@@ -31,7 +32,7 @@ internal class TexturePluginFixture {
     }
     fun arguments(viewId: Any?, id: String = "capture-${++nextCapture}") = mapOf(
         "viewId" to viewId, "captureId" to id,
-        "configuration" to mapOf("zoomRatio" to 1.0, "torchEnabled" to false),
+        "configuration" to mapOf("camera" to testCamera.toMap(), "zoomRatio" to 1.0, "torchEnabled" to false),
         "geometry" to mapOf("width" to 1.0, "height" to 1.0), "delay" to 0,
     )
     fun open(viewId: Int): String {

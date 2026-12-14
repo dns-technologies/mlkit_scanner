@@ -1,7 +1,6 @@
 import Foundation
 
 /// Camera selection and settings for capture activation.
-/// Argument decoding defaults to the full preview and rear wide-angle camera when omitted.
 struct ScannerConfiguration: Equatable {
     /// Absolute zoom factor requested for this capture.
     private(set) var zoomRatio: Double
@@ -9,7 +8,7 @@ struct ScannerConfiguration: Equatable {
     private(set) var torchEnabled: Bool
     /// Normalized recognition and focus area.
     private(set) var cropRect: CropRect
-    /// Requested native camera type and position.
+    /// Selected camera or physical lens for this capture.
     let camera: CameraData
     /// Bit mask of the 13 supported formats, or zero to recognize all formats.
     let barcodeFormats: Int
@@ -25,11 +24,7 @@ struct ScannerConfiguration: Equatable {
             barcodeFormats = 0
         }
         cropRect = try CropRect(arguments: values.optionalMap("cropRect") ?? [:])
-        if let cameraMap = try values.optionalMap("iosCamera") {
-            camera = try CameraData(arguments: cameraMap)
-        } else {
-            camera = CameraData(type: .builtInWideAngleCamera, position: .back)
-        }
+        camera = try CameraData(arguments: values.requireMap("camera"))
     }
 
     /// Records only settings acknowledged by the camera.

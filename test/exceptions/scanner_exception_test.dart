@@ -8,6 +8,7 @@ void main() => group('$ScannerException', () {
     '2': CameraPermissionException,
     '3': CameraNotInitializedException,
     '4': FlashUnavailableException,
+    '10': FocusUnavailableException,
     '5': InvalidArgumentsException,
     '6': ZoomUnavailableException,
     '7': UnknownScannerException,

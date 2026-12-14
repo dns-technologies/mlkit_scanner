@@ -2,9 +2,12 @@ import Foundation
 import XCTest
 @testable import mlkit_scanner
 
+/// Explicit rear camera for capture requests in the scanner tests.
+let testCameraArguments: [String: Any] = ["id": "rear", "position": 1, "type": 0]
+
 final class ScannerConfigurationTests: XCTestCase {
     private var validArguments: [String: Any] {
-        ["zoomRatio": 1.0, "torchEnabled": false]
+        ["camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": false]
     }
 
     func testCameraSettingsParseWithoutDartRecognitionPreferences() throws {
@@ -13,22 +16,21 @@ final class ScannerConfigurationTests: XCTestCase {
         XCTAssertFalse(configuration.torchEnabled)
         XCTAssertEqual(configuration.barcodeFormats, 0)
         XCTAssertEqual(configuration.cropRect.scaleWidth, 1)
-        XCTAssertEqual(configuration.camera.position, .back)
+        XCTAssertEqual(configuration.camera.id, "rear")
     }
 
     func testNullOptionalSettingsUseDefaults() throws {
         var arguments = validArguments
         arguments["cropRect"] = NSNull()
-        arguments["iosCamera"] = NSNull()
 
         let configuration = try ScannerConfiguration(arguments: arguments)
 
         XCTAssertEqual(configuration.cropRect.scaleWidth, 1)
-        XCTAssertEqual(configuration.camera.position, .back)
+        XCTAssertEqual(configuration.camera.id, "rear")
     }
 
     func testRejectsMissingOrMalformedFields() {
-        for key in ["zoomRatio", "torchEnabled"] {
+        for key in ["camera", "zoomRatio", "torchEnabled"] {
             var arguments = validArguments
             arguments.removeValue(forKey: key)
             XCTAssertThrowsError(try ScannerConfiguration(arguments: arguments))
@@ -37,7 +39,7 @@ final class ScannerConfigurationTests: XCTestCase {
             ("zoomRatio", Double.nan), ("zoomRatio", "2.0"), ("zoomRatio", true),
             ("torchEnabled", NSNumber(value: 1)),
             ("barcodeFormats", -1), ("barcodeFormats", 8192), ("barcodeFormats", 1.5),
-            ("cropRect", ["scaleWidth": "bad"]), ("iosCamera", "back"),
+            ("cropRect", ["scaleWidth": "bad"]), ("camera", "back"), ("camera", NSNull()),
         ]
         for (key, value) in invalid {
             var arguments = validArguments

@@ -28,6 +28,10 @@ Describe an entity's purpose and its own contract: the meaning of its data,
 operations, preconditions, results, errors, resource ownership and concurrency
 guarantees. Describe callbacks by when they run and what they receive or return.
 
+Describe models, fields and parameters by what their values represent. Omit
+the source of the data, including the method, service or callback that supplies
+it. Put instructions for obtaining a value in the usage guide or example.
+
 Do not explain an entity through its role in another component that it does not
 depend on. An interface must not describe its concrete implementations; a model
 must not describe how a particular widget, controller or runtime uses it. A
@@ -49,6 +53,7 @@ documented.
 | Configuration decoder | Dart already validates these settings. | Decodes the recognition area from command arguments. |
 | Completion callback | Removes this reply from its owning lease. | Completion callback invoked before delivering the response. |
 | Geometry model | Flutter uses this to crop its texture. | Maps preview coordinates to the source buffer. |
+| Camera model | A device returned by `MLKitUtils.getAvailableCameras()`. | A camera available for barcode scanning. |
 
 CameraX-specific constraints belong in code that actually uses CameraX, such as
 its camera adapter, rather than in a general camera contract. Descriptions of

@@ -8,8 +8,11 @@
 import AVFoundation
 import Foundation
 
-/// Camera selection by device type and position.
+/// A camera available for barcode scanning.
 struct CameraData: Equatable {
+    /// Persistent identifier of this camera.
+    let id: String
+
     /// Physical lens or combined camera device to select.
     let type: AVCaptureDevice.DeviceType
 
@@ -20,16 +23,17 @@ struct CameraData: Equatable {
         let typeCode = try arguments.requireInt("type")
         let positionCode = try arguments.requireInt("position")
         guard
+            let id = arguments["id"] as? String, !id.isEmpty,
             let type = AVCaptureDevice.DeviceType.fromCode(typeCode),
             let position = AVCaptureDevice.Position.fromCode(positionCode)
         else {
             throw MlKitPluginError.invalidArguments
         }
-        self.type = type
-        self.position = position
+        self.init(id: id, type: type, position: position)
     }
 
-    init(type: AVCaptureDevice.DeviceType, position: AVCaptureDevice.Position) {
+    init(id: String, type: AVCaptureDevice.DeviceType, position: AVCaptureDevice.Position) {
+        self.id = id
         self.type = type
         self.position = position
     }
@@ -37,6 +41,7 @@ struct CameraData: Equatable {
     /// Creates a JSON-compatible platform-channel representation.
     func toJson() -> [String: Any] {
         [
+            "id": id,
             "position": position.code,
             "type": type.code,
         ]

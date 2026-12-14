@@ -183,7 +183,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         var replies = 0
         plugin.handle(FlutterMethodCall(methodName: "capture", arguments: [
             "viewId": 1, "captureId": "capture", "subscriptionId": "old-scan", "delay": 100,
-            "configuration": ["zoomRatio": 1.0, "torchEnabled": false],
+            "configuration": ["camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": false],
             "geometry": ["width": 100.0, "height": 100.0],
         ])) { XCTAssertNil($0); replies += 1 }
         XCTAssertEqual(replies, 0)
@@ -270,14 +270,22 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
 
     // MARK: - Capture-scoped controls
 
-    func testAvailableCamerasReturnChannelDescriptorsWithoutCapture() {
+    func testAvailableCamerasReturnChannelDescriptorsWithoutCapture() throws {
         let plugin = makePlugin(RecordingTextureRegistry())
-        let cameras = call(plugin, "getIosAvailableCameras") as? [[String: Any]]
-        XCTAssertNotNil(cameras)
-        for camera in cameras ?? [] {
+        let cameras = try XCTUnwrap(call(plugin, "getAvailableCameras") as? [[String: Any]])
+        var standaloneIDs = Set<String>()
+        var lensIDs = Set<String>()
+        for camera in cameras {
+            let id = try XCTUnwrap(camera["id"] as? String)
             XCTAssertNotNil(camera["type"] as? Int)
             XCTAssertNotNil(camera["position"] as? Int)
+            let lenses = try XCTUnwrap(camera["lenses"] as? [[String: Any]])
+            if lenses.isEmpty { standaloneIDs.insert(id) }
+            for lens in lenses {
+                lensIDs.insert(try XCTUnwrap(lens["id"] as? String))
+            }
         }
+        XCTAssertTrue(standaloneIDs.isDisjoint(with: lensIDs))
     }
 
     func testZoomAppliesToTheSelectedCamera() {
@@ -435,7 +443,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
 
     private func captureArguments(viewId: Int64, captureId: String) -> [String: Any] {
         ["viewId": viewId, "captureId": captureId,
-            "configuration": ["zoomRatio": 1.0, "torchEnabled": false],
+            "configuration": ["camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": false],
             "geometry": ["width": 1.0, "height": 1.0], "delay": 0]
     }
 
@@ -485,7 +493,6 @@ private final class PluginTestCamera: CameraPreviewing {
     func initCamera(_ camera: CameraData, completion: @escaping (Error?) -> Void) { initializations += 1; isInitialized = true; completion(nil) }
     func prepare(_ settings: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void) { geometries.append(geometry); completion(nil) }
     func cancelPendingStart() {}
-    func setCamera(_ cameraData: CameraData) throws {}
     func setFlash(_ enabled: Bool) throws { torchEnabled = enabled; isTorchActive = enabled }
     func resetFocus() {}
     func focus(locked: Bool) throws {}

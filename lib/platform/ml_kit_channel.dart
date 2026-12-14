@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:math';
 
+import 'package:async/async.dart' show AsyncCache;
 import 'package:flutter/services.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 
 import '../exceptions/scanner_exception.dart';
 import '../models/barcode.dart';
+import '../models/camera.dart';
 import '../models/crop_rect.dart';
-import '../models/ios_camera.dart';
 import 'scanner_preview.dart';
 
 /// Native event with the identity of the originating capture.
@@ -99,6 +100,9 @@ final class MlKitChannel {
 
   /// Native preview subscription ID, valid until the last local listener leaves.
   String? _previewSource;
+
+  /// Shares camera discovery only while the native request is running.
+  final _cameraDiscovery = AsyncCache<List<Camera>>.ephemeral();
 
   /// Preview metadata changes for all live output subscriptions.
   Stream<PreviewEvent> get previewEvents => _previews.stream;
@@ -243,9 +247,9 @@ final class MlKitChannel {
   /// Requests continuous or locked focus at the current crop center.
   Future<void> focus(String id, bool locked) => _invokeVoidMethod('focus', {'captureId': id, 'locked': locked});
 
-  /// Returns all iOS cameras supported by the native implementation.
-  Future<List<IosCamera>> getIosAvailableCameras() async {
-    final availableCameras = (await _invokeMethod<List<dynamic>>('getIosAvailableCameras'))!;
-    return availableCameras.map((json) => IosCamera.fromJson(Map<String, dynamic>.from(json))).toList();
-  }
+  /// Standalone cameras and logical cameras with their physical lenses.
+  Future<List<Camera>> getAvailableCameras() => _cameraDiscovery.fetch(() async {
+    final devices = (await _invokeMethod<List<dynamic>>('getAvailableCameras'))!;
+    return List.unmodifiable(devices.map((device) => Camera.fromJson(Map<String, dynamic>.from(device))));
+  });
 }

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:meta/meta.dart' as meta;
 import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
+import 'package:mlkit_scanner/models/camera.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 import 'package:mlkit_scanner/platform/scanner_consumer.dart';
@@ -18,7 +19,15 @@ export 'package:mlkit_scanner/platform/scanner_consumer.dart' show ScannerCaptur
 /// Camera commands report failures through [onError] or Flutter and complete after delivery.
 @meta.internal
 class BarcodeScannerController implements ScannerConsumer {
-  BarcodeScannerController({this.onError, this.onScan, this.onTorchChanged, this.retainPreview});
+  BarcodeScannerController({
+    required ScannerConfiguration configuration,
+    this.onError,
+    this.onScan,
+    this.onTorchChanged,
+    this.retainPreview,
+  }) : _configuration = configuration {
+    if (!_validate(configuration)) _configuration = ScannerConfiguration(camera: configuration.camera);
+  }
 
   /// Next controller identifier within this isolate, shared across scanner runtimes.
   static int _nextId = 0;
@@ -36,7 +45,7 @@ class BarcodeScannerController implements ScannerConsumer {
   final Future<void> Function()? retainPreview;
 
   /// Last locally valid settings, retained across camera handoffs and invalid updates.
-  ScannerConfiguration _configuration = const ScannerConfiguration();
+  ScannerConfiguration _configuration;
 
   /// Latest invalid input, retained to block new captures and suppress duplicate errors.
   ScannerConfiguration? _invalidConfiguration;
@@ -59,6 +68,9 @@ class BarcodeScannerController implements ScannerConsumer {
   /// Observable ownership and control readiness for this consumer.
   final _captureState = ValueNotifier(ScannerCaptureState.initial);
 
+  /// Camera whose controls are available for this capture.
+  final _activeCamera = ValueNotifier<Camera?>(null);
+
   /// Whether disposal has begun and the controller must ignore further commands and events.
   bool _disposed = false;
 
@@ -80,8 +92,14 @@ class BarcodeScannerController implements ScannerConsumer {
   /// Recognition and focus area from the last locally valid settings.
   CropRect get cropRect => _configuration.effectiveCropRect;
 
-  /// Whether the current capture accepts focus gestures, including during a short manual pause.
-  bool get canFocus => _foreground && _captureState.value == ScannerCaptureState.ready && isCurrent;
+  @override
+  ValueListenable<Camera?> get activeCamera => _activeCamera;
+
+  /// Whether the preview accepts gestures for the selected camera.
+  bool get acceptsFocusGesture => _foreground && _captureState.value == ScannerCaptureState.ready && isCurrent;
+
+  /// Whether a gesture can change the focus of the active camera.
+  bool get canFocus => acceptsFocusGesture && _activeCamera.value?.supportsPointFocus == true;
 
   @override
   bool get canStartCapture {
@@ -131,6 +149,7 @@ class BarcodeScannerController implements ScannerConsumer {
     scheduleMicrotask(() {
       _captureState.value = ScannerCaptureState.released;
       _captureState.dispose();
+      _activeCamera.dispose();
     });
   }
 
@@ -144,6 +163,11 @@ class BarcodeScannerController implements ScannerConsumer {
         context: ErrorDescription('while releasing a scanner widget'),
       ),
     );
+  }
+
+  @override
+  void setActiveCamera(Camera camera) {
+    if (!_disposed) _activeCamera.value = camera;
   }
 
   @override
@@ -185,22 +209,26 @@ class BarcodeScannerController implements ScannerConsumer {
     }
   });
 
-  /// Returns true when settings change or valid input replaces an invalid request.
-  /// Invalid input blocks new captures and leaves the active capture's settings intact.
-  bool applyConfiguration(ScannerConfiguration next) {
-    if (_disposed) return false;
-    final changed = !_configuration.hasSameSettings(next);
-    if (!changed && _invalidConfiguration == null) return false;
+  /// Rejects invalid settings without applying partial changes or repeating the same error.
+  bool _validate(ScannerConfiguration next) {
     try {
       next.validate(defaultTargetPlatform);
+      _invalidConfiguration = null;
+      return true;
     } catch (error, stack) {
       if (_invalidConfiguration?.hasSameSettings(next) == true) return false;
       _invalidConfiguration = next;
       unawaited(reportError(error, stack));
       return false;
     }
+  }
 
-    _invalidConfiguration = null;
+  /// Returns true when settings change or valid input replaces an invalid request.
+  bool applyConfiguration(ScannerConfiguration next) {
+    if (_disposed) return false;
+    final changed = !_configuration.hasSameSettings(next);
+    if (!changed && _invalidConfiguration == null) return false;
+    if (!_validate(next)) return false;
     if (changed) {
       _configuration = next;
       _configurationFailure = null;
@@ -238,7 +266,7 @@ class BarcodeScannerController implements ScannerConsumer {
 
   /// Applies a focus request to the foreground capture when controls are ready.
   Future<void> focus({required bool locked}) {
-    if (!canFocus) return Future.value();
+    if (!acceptsFocusGesture) return Future.value();
     return _run((runtime) => runtime.focus(this, locked: locked));
   }
 

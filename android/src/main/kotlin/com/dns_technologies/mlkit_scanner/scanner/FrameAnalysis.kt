@@ -91,10 +91,12 @@ internal class FrameAnalysis(
     /** Processes the frame only for the scan that registered its receiver. */
     private fun analyzeFrame(frame: CameraFrame, activeScan: Job) {
         if (!activeScan.isActive) return
-        val cropRect = scanAreaState.resolve(frame, cropArea())
+        val area = cropArea()
+        val source = if (frame.mirrored && area != null) area.copy(centerOffsetX = -area.centerOffsetX) else area
+        val cropRect = scanAreaState.resolve(frame, source)
         if (cropRect.isEmpty) return
         val result = analyzer.analyze(frame, cropRect, activeScan) ?: return
-        emitScanResult(result, activeScan)
+        emitScanResult(if (frame.mirrored) result.map { it.mirrored() } else result, activeScan)
     }
 
     /** Delivers results to active listeners while recognition remains enabled. */

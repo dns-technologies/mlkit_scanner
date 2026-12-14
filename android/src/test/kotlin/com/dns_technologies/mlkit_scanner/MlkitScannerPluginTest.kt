@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testCamera
 import com.dns_technologies.mlkit_scanner.ErrorAssertions.verifyError
 import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
 import kotlin.coroutines.Continuation
@@ -512,7 +513,7 @@ internal class MlkitScannerPluginTest {
 
             assertEquals(0, capture.replies)
             verify(f.scanner, never()).select(lease.consumer)
-            verify(f.scanner, never()).capture(ScannerConfiguration())
+            verify(f.scanner, never()).capture(ScannerConfiguration(camera = testCamera))
             disposal.complete(Unit)
 
             assertEquals(1, disposing.replies)
@@ -521,7 +522,7 @@ internal class MlkitScannerPluginTest {
             assertNull(capture.error)
             assertEquals(2, lease.consumer.viewId)
             verify(f.scanner).select(lease.consumer)
-            verify(f.scanner).capture(ScannerConfiguration())
+            verify(f.scanner).capture(ScannerConfiguration(camera = testCamera))
         }
 
         @Test fun `pause succeeds before hardware allocation`() {

@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner.scanner.components.camera.x
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testCamera
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.x.XCameraFixture.Companion.withCameraFixture
 import android.graphics.Rect as AndroidRect
 import android.hardware.camera2.CameraCaptureSession
@@ -11,6 +12,7 @@ import android.util.Size
 import android.view.Surface
 import androidx.camera.camera2.impl.Camera2ImplConfig
 import androidx.camera.core.CameraControl
+import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.FocusMeteringResult
@@ -30,6 +32,7 @@ import com.dns_technologies.mlkit_scanner.scanner.components.analyzer.ImageBarco
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraAvailability
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraFrame
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewState
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraSelection
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Rect
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
 import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.scannerForTest
@@ -76,6 +79,89 @@ import org.robolectric.shadows.ShadowLooper
 
 @RunWith(Enclosed::class)
 internal class XCameraTest {
+    @RunWith(RobolectricTestRunner::class)
+    @Config(sdk = [34])
+    class LensSelection {
+        @Test fun `switching lenses ignores the previous open state until the device reopens`() = withCameraFixture { f ->
+            val lens = CameraSelection(CameraSelection.BACK, "5")
+            f.targets += CameraTarget(lens, CameraSelector.DEFAULT_BACK_CAMERA, physical = true)
+            f.start()
+            f.start(selection = lens)
+            val ready = f.readiness
+            assertFalse(ready.isCompleted)
+            assertFalse(f.camera.isReady)
+            f.deviceState.value = CameraState.create(CameraState.Type.CLOSING)
+            f.deviceState.value = CameraState.create(CameraState.Type.OPENING)
+            assertFalse(ready.isCompleted)
+            f.deviceState.value = CameraState.create(CameraState.Type.OPEN)
+            assertTrue(ready.isCompleted && !ready.isCancelled)
+            assertTrue(f.camera.isReady)
+        }
+
+        @Test fun `a lens switch without a device restart is ready on its first frame`() = withCameraFixture { f ->
+            val lens = CameraSelection(CameraSelection.BACK, "5")
+            f.targets += CameraTarget(lens, CameraSelector.DEFAULT_BACK_CAMERA, physical = true)
+            f.start()
+            f.start(selection = lens)
+            val preview = f.groups.last().useCases.filterIsInstance<Preview>().single()
+            val surface = PreviewSurfaceRequest()
+            val callback = requireNotNull(Camera2ImplConfig(preview.currentConfig).getSessionCaptureCallback(null))
+            val session = mock(CameraCaptureSession::class.java)
+            val request = mock(CaptureRequest::class.java)
+            val result = mock(TotalCaptureResult::class.java)
+            doReturn(1L).`when`(result).frameNumber
+            preview.surfaceProvider!!.onSurfaceRequested(surface.request)
+            assertFalse(f.readiness.isCompleted)
+            callback.onCaptureStarted(session, request, 0, 1)
+            callback.onCaptureCompleted(session, request, result)
+            ShadowLooper.idleMainLooper()
+            assertTrue(f.readiness.isCompleted && !f.readiness.isCancelled)
+            assertTrue(f.camera.isReady)
+            surface.finish()
+        }
+
+        @Test fun fixedFocusLensSkipsMeteringAndReset() = withCameraFixture { f ->
+            val front = CameraSelection(CameraSelection.FRONT, "1")
+            f.targets += CameraTarget(front, CameraSelector.DEFAULT_FRONT_CAMERA, supportsPointFocus = false)
+            f.start(selection = front)
+            assertTrue(f.camera.resetFocus().isCompleted)
+            assertTrue(f.camera.focus(0, 0F, 0F).isCompleted)
+            verify(f.control, never()).cancelFocusAndMetering()
+            verify(f.control, never()).startFocusAndMetering(any())
+        }
+
+        @Test fun explicitLensPinsBothStreamsAndSwitchingCamerasClearsThePin() = withCameraFixture { f ->
+            val rear = CameraSelection(1, "3")
+            val front = CameraSelection(2, "1")
+            val selector = CameraSelector.Builder().requireLensFacing(CameraSelector.LENS_FACING_BACK).build()
+            f.targets += CameraTarget(rear, selector, physical = true)
+            f.targets += CameraTarget(front, CameraSelector.DEFAULT_FRONT_CAMERA)
+            f.start(selection = rear)
+            f.start(selection = rear.copy())
+            assertSame(selector, f.selectors.single())
+            assertEquals(2, f.groups.single().useCases.size)
+            f.groups.single().useCases.forEach {
+                assertEquals("3", Camera2ImplConfig(it.currentConfig).getPhysicalCameraId(null))
+            }
+            f.start(selection = front)
+            assertSame(CameraSelector.DEFAULT_FRONT_CAMERA, f.selectors.last())
+            val surface = PreviewSurfaceRequest()
+            f.groups.last().useCases.filterIsInstance<Preview>().single().surfaceProvider!!.onSurfaceRequested(surface.request)
+            assertEquals(true, f.previews.last()?.mirrored)
+            surface.finish()
+            f.start(selection = testCamera)
+            assertSame(CameraSelector.DEFAULT_BACK_CAMERA, f.selectors.last())
+            assertEquals(3, f.groups.size)
+            f.groups.last().useCases.forEach { assertNull(Camera2ImplConfig(it.currentConfig).getPhysicalCameraId(null)) }
+        }
+
+        @Test fun missingLensCannotFallBackToAutomaticSelection() = withCameraFixture { f ->
+            f.start(selection = CameraSelection(1, "missing"))
+            assertTrue(f.errors.single() is PluginError.CameraError)
+            assertTrue(f.groups.isEmpty())
+        }
+    }
+
     @RunWith(RobolectricTestRunner::class)
     @Config(sdk = [34])
     class PreviewLifecycle {
@@ -1028,7 +1114,7 @@ internal class XCameraTest {
             doReturn(control).`when`(f.control).cancelFocusAndMetering()
             val calls = CoroutineScope(Dispatchers.Unconfined)
             try {
-                val capture = calls.async { scanner.capture(ScannerConfiguration()) }
+                val capture = calls.async { scanner.capture(ScannerConfiguration(camera = testCamera)) }
                 f.future.complete(f.provider)
                 ShadowLooper.idleMainLooper()
                 assertTrue(capture.isCompleted)

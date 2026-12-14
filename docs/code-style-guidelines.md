@@ -5,6 +5,8 @@ example. Follow the language's conventions rather than imposing one declaration
 order on Dart, Kotlin and Swift. Generated sources are excluded.
 
 Test filenames and grouping follow the [test guidelines](test-guidelines.md).
+Describe data by its meaning. Leave out where it came from or which method
+supplies it. See the [comment guidelines](comment-guidelines.md).
 
 ## Responsibilities and state
 

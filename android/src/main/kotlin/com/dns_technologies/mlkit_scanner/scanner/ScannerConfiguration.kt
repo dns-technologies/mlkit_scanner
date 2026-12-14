@@ -1,6 +1,7 @@
 package com.dns_technologies.mlkit_scanner.scanner
 
 import com.dns_technologies.mlkit_scanner.PluginError
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraSelection
 import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
 import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.optionalMap
 import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireBoolean
@@ -18,6 +19,8 @@ internal data class ScannerConfiguration(
     val cropArea: RecognizeVisorCropRect? = null,
     /** Bit mask of the 13 supported formats, or zero to recognize all formats. */
     val barcodeFormats: Int = 0,
+    /** Selected camera or physical lens for this capture. */
+    val camera: CameraSelection,
 ) {
     companion object {
         /** Decodes camera settings from a capture argument map. */
@@ -30,6 +33,7 @@ internal data class ScannerConfiguration(
                 torchEnabled = values.requireBoolean("torchEnabled"),
                 cropArea = values.optionalMap("cropRect")?.let(RecognizeVisorCropRect::fromMap),
                 barcodeFormats = formats,
+                camera = CameraSelection.from(values.requireMap("camera")),
             )
         }
     }

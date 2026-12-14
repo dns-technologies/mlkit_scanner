@@ -2,7 +2,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
 import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
-import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 
 import '../support/runtime_harness.dart';
 
@@ -51,13 +50,7 @@ void main() {
     final channel = MlKitChannel();
     final commands = <String, Future<void> Function()>{
       'stopCamera': () => channel.stopCamera(captureId: 'capture'),
-      'capture':
-          () => channel.capture(
-            viewId: 42,
-            configuration: const ScannerConfiguration(),
-            captureId: 'capture',
-            geometry: const Size(100, 100),
-          ),
+      'capture': () => channel.capture(viewId: 42, configuration: testConfiguration, captureId: 'capture', geometry: const Size(100, 100)),
       'updateCameraSettings': () => channel.updateCameraSettings(captureId: 'capture', torchEnabled: true),
       'setScanDelay': () => channel.setScanDelay(0, captureId: 'capture'),
       'startScan': () => channel.startScan(0, captureId: 'capture', subscriptionId: 'scan'),
@@ -68,7 +61,7 @@ void main() {
       'unsubscribePreview': () => channel.unsubscribePreview('preview'),
       'updatePreviewGeometry': () => channel.updatePreviewGeometry('capture', const Size(100, 100)),
       'focus': () => channel.focus('capture', true),
-      'getIosAvailableCameras': channel.getIosAvailableCameras,
+      'getAvailableCameras': channel.getAvailableCameras,
     };
 
     for (final command in commands.entries) {

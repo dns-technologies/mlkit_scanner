@@ -24,7 +24,7 @@ final class ScannerTests: XCTestCase {
             requestPermission: { [unowned self] in self.permissions.append($0) })
         func capture(_ id: Int64, zoom: Double = 1, geometry: CGSize = CGSize(width: 1, height: 1), formats: Int = 0) throws {
             runtime.captureCamera(viewId: id, configuration: try ScannerConfiguration(arguments: [
-                "zoomRatio": zoom, "torchEnabled": false, "barcodeFormats": formats]), geometry: geometry) { XCTAssertNil($0) }
+                "camera": testCameraArguments, "zoomRatio": zoom, "torchEnabled": false, "barcodeFormats": formats]), geometry: geometry) { XCTAssertNil($0) }
             permissions.removeFirst()(true)
         }
     }
@@ -73,7 +73,6 @@ final class ScannerTests: XCTestCase {
             zooms.append(settings.zoomRatio); isTorchActive = settings.torchEnabled; completion(preparationError)
         }
         func cancelPendingStart() {}
-        func setCamera(_ cameraData: CameraData) throws {}
         func setFlash(_ enabled: Bool) throws { torches.append(enabled); isTorchActive = enabled }
         func resetFocus() { focusResets += 1 }
         func focus(locked: Bool) throws {}
@@ -99,7 +98,7 @@ final class ScannerTests: XCTestCase {
         let f = Fixture()
         defer { f.runtime.release() }
         let configuration = try ScannerConfiguration(arguments: [
-            "zoomRatio": 1.0, "torchEnabled": false, "iosCamera": ["type": 0, "position": 2],
+            "zoomRatio": 1.0, "torchEnabled": false, "camera": ["id": "front", "type": 0, "position": 2],
         ])
 
         f.runtime.captureCamera(viewId: 1, configuration: configuration) { XCTAssertNil($0) }
@@ -131,7 +130,7 @@ final class ScannerTests: XCTestCase {
         try f.capture(1)
 
         f.runtime.captureCamera(viewId: 2, configuration: try ScannerConfiguration(arguments: [
-            "zoomRatio": 1.0, "torchEnabled": true])) { XCTAssertNil($0) }
+            "camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": true])) { XCTAssertNil($0) }
         f.permissions.removeFirst()(true)
 
         XCTAssertEqual(f.camera.preparations, 1)
@@ -157,7 +156,7 @@ final class ScannerTests: XCTestCase {
     func testIdleTorchChangeIsReappliedForTheNextOwner() throws {
         let f = Fixture()
         defer { f.runtime.release() }
-        let configuration = try ScannerConfiguration(arguments: ["zoomRatio": 1.0, "torchEnabled": true])
+        let configuration = try ScannerConfiguration(arguments: ["camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": true])
         f.runtime.captureCamera(viewId: 1, configuration: configuration) { XCTAssertNil($0) }
         f.permissions.removeFirst()(true)
         f.runtime.releaseCapture()
@@ -210,7 +209,7 @@ final class ScannerTests: XCTestCase {
         defer { f.runtime.release() }
 
         f.runtime.captureCamera(viewId: 42, configuration: try ScannerConfiguration(arguments: [
-            "zoomRatio": 1.0, "torchEnabled": false])) { received = $0 }
+            "camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": false])) { received = $0 }
         f.permissions.removeFirst()(true)
 
         XCTAssertEqual(received as? MlKitPluginError, .initCameraError)
@@ -240,7 +239,7 @@ final class ScannerTests: XCTestCase {
         f.camera.preparationError = CameraError(message: "Failed to configure camera", underlyingError: cause, stackTrace: "native trace")
         var received: Error?
 
-        f.runtime.captureCamera(viewId: 42, configuration: try ScannerConfiguration(arguments: ["zoomRatio": 1.0, "torchEnabled": false])) { received = $0 }
+        f.runtime.captureCamera(viewId: 42, configuration: try ScannerConfiguration(arguments: ["camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": false])) { received = $0 }
         f.permissions.removeFirst()(true)
 
         let failure = received as? CameraError
@@ -326,7 +325,7 @@ final class ScannerTests: XCTestCase {
         defer { f.runtime.release() }
         f.camera.holdResume = true
         let configuration = try ScannerConfiguration(arguments: [
-            "zoomRatio": 1.0, "torchEnabled": false, "cropRect": ["scaleWidth": 0.5],
+            "camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": false, "cropRect": ["scaleWidth": 0.5],
         ])
         var replies = 0
         f.runtime.captureCamera(viewId: 1, configuration: configuration) { error in
@@ -571,5 +570,5 @@ final class ScannerTests: XCTestCase {
     }
 
     private func config() throws -> ScannerConfiguration { try ScannerConfiguration(arguments: [
-        "zoomRatio": 1, "torchEnabled": false]) }
+        "camera": testCameraArguments, "zoomRatio": 1, "torchEnabled": false]) }
 }

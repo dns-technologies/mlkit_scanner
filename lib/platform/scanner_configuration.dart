@@ -1,9 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:mlkit_scanner/models/barcode_format.dart';
+import 'package:mlkit_scanner/models/camera.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
-import 'package:mlkit_scanner/models/ios_camera.dart';
-import 'package:mlkit_scanner/models/ios_camera_position.dart';
-import 'package:mlkit_scanner/models/ios_camera_type.dart';
 
 /// Immutable desired camera and recognition settings.
 class ScannerConfiguration {
@@ -15,7 +13,7 @@ class ScannerConfiguration {
     this.scanEnabled = false,
     this.barcodeFormats = const {},
     this.scanDelay = 0,
-    this.iosCamera,
+    required this.camera,
   });
 
   /// Whether preview and recognition should be paused.
@@ -39,8 +37,8 @@ class ScannerConfiguration {
   /// Cooldown after a successful recognition, in milliseconds.
   final int scanDelay;
 
-  /// Physical iOS camera selection; null uses the platform default.
-  final IosCamera? iosCamera;
+  /// Camera selection for this capture.
+  final Camera camera;
 
   /// Whether recognition is requested and the camera is unpaused.
   bool get recognitionEnabled => scanEnabled && !cameraPaused;
@@ -61,8 +59,8 @@ class ScannerConfiguration {
     if (crop != null && !crop.isValid) {
       throw ArgumentError.value(crop, 'cropRect');
     }
-    if (iosCamera != null && platform != TargetPlatform.iOS) {
-      throw UnsupportedError('Camera selection is only supported on iOS');
+    if (platform != TargetPlatform.iOS && platform != TargetPlatform.android) {
+      throw UnsupportedError('Camera selection is not supported on this platform');
     }
   }
 
@@ -79,10 +77,7 @@ class ScannerConfiguration {
       _sameNumber(zoomRatio, other.zoomRatio) && torchEnabled == other.torchEnabled && hasSameCrop(other);
 
   /// Whether the camera and recognizer can continue without another capture request.
-  bool hasSameCapture(ScannerConfiguration other) =>
-      iosCamera?.position == other.iosCamera?.position &&
-      iosCamera?.type == other.iosCamera?.type &&
-      setEquals(barcodeFormats, other.barcodeFormats);
+  bool hasSameCapture(ScannerConfiguration other) => camera == other.camera && setEquals(barcodeFormats, other.barcodeFormats);
 
   /// Compares recognition areas, treating an omitted crop as the full preview.
   bool hasSameCrop(ScannerConfiguration other) {
@@ -106,7 +101,6 @@ class ScannerConfiguration {
     bool? scanEnabled,
     Set<BarcodeFormat>? barcodeFormats,
     int? scanDelay,
-    IosCamera? iosCamera,
   }) => ScannerConfiguration(
     cameraPaused: cameraPaused ?? this.cameraPaused,
     zoomRatio: zoomRatio ?? this.zoomRatio,
@@ -115,15 +109,15 @@ class ScannerConfiguration {
     scanEnabled: scanEnabled ?? this.scanEnabled,
     barcodeFormats: barcodeFormats ?? this.barcodeFormats,
     scanDelay: scanDelay ?? this.scanDelay,
-    iosCamera: iosCamera ?? this.iosCamera,
+    camera: camera,
   );
 
   /// Serializes capture settings. Format codes are individual bits, with zero selecting all.
   Map<String, Object?> toCaptureArguments() => {
     'zoomRatio': zoomRatio,
-    'torchEnabled': torchEnabled,
+    'torchEnabled': torchEnabled && camera.hasTorch,
     'cropRect': cropRect?.toJson(),
     'barcodeFormats': barcodeFormats.fold<int>(0, (mask, format) => mask | format.code),
-    if (iosCamera case final camera?) 'iosCamera': {'position': camera.position.code, 'type': camera.type.code},
+    'camera': camera.selection,
   };
 }

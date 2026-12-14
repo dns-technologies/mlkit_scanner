@@ -1,23 +1,25 @@
 ## Unreleased
 
+See [Migration from the controller API](README.md#migration-from-the-controller-api) for migration from 0.6.0.
+
+- Keep camera selection per capture. Set `allowLensSwitching` to `false` to pin the main lens of a camera group on Android and iOS. Individual lenses stay fixed.
+- Expose torch, point focus and zoom capabilities on `Camera`. Unsupported torch and focus requests are ignored by default. Enable `MLKitUtils.throwOnUnsupportedCameraFeatures` to receive errors through `onError`.
 - Add `BarcodeScanner.maskBuilder`, `BarcodeScanner.visorBuilder` and `BarcodeScanner.focusBuilder` to customize the dimming mask, recognition guide and focus feedback independently. Return `const SizedBox.shrink()` to hide a layer while preserving recognition and focus gestures.
 - Custom focus widgets receive the focus point, requested mode and gesture sequence number. Only the default `ScannerFocus` widget runs the pulse and lock animations.
 - Add `BarcodeScanner.selectBarcode` to choose one of the decoded barcodes in a frame. The default delivers the first match to `onScan`.
 - Expose normalized `Barcode.boundingBox` when ML Kit provides bounds on Android and iOS.
-
-See [Migration from the controller API](README.md#migration-from-the-controller-api) for migration from 0.6.0.
-
 - **Breaking:** Make `BarcodeScanner` declarative with `zoomRatio`, `flashEnabled`, `cropRect`, `camera`, `cameraPaused`, `scanning` and `scanDelay`. Update properties through Flutter state instead of controller commands.
 - **Breaking:** Remove the public `BarcodeScannerController`, `BarcodeScannerInitializeCallback`, `initialArguments`, `ScannerParameters`, `AndroidScannerParameters`, `IosScannerParameters`, `onScannerInitialized` and `onCameraInitializeError`. Pass settings directly to the widget and receive failures through `onError(Object)`.
 - **Breaking:** Replace normalized linear zoom (`setZoom`, range 0–1) with absolute `zoomRatio` (`1.0` is the default magnification). Supported ratios depend on the selected camera.
 - **Breaking:** Apply `scanDelay` in milliseconds after successful recognition on both platforms; attempts without a barcode use a fixed 1-second cooldown. Remove the initial scan delay and frame-count-based sampling.
 - **Breaking:** Require Flutter 3.29, Dart 3.7 and iOS 12.0 or newer.
+- **Breaking:** `BarcodeScanner.camera` is required. Replace `IosCamera`, `IosCameraPosition` and `IosCameraType` with `Camera`, `CameraPosition` and `CameraType`. On Android and iOS, `MLKitUtils.getAvailableCameras()` lists standalone and logical cameras. Select individual lenses through `camera.lenses`.
 - Add `BarcodeScanner.barcodeFormats` to select formats per widget on Android and iOS. The default enables all formats.
 - Replace the Android CameraView backend with CameraX 1.4.2.
 - Replace per-widget native Platform Views with one shared Flutter camera texture per engine; render crop and animated focus overlays in Flutter, including reduced-motion support.
 - Unify focus-overlay dimensions, easing and timing on Android and iOS; retain immediate feedback when animations are disabled.
 - Retain independent settings for each scanner and apply the latest desired state after pending operations. Batch changed zoom, flash and crop settings into one native call.
-- Keep recognition disabled by default (`scanning: false`); setting `cropRect` or iOS `camera` to `null` resets it to the default.
+- Keep recognition disabled by default (`scanning: false`). Set `cropRect` to `null` to restore the full preview.
 - Add `CameraException` with descriptive messages and native stack traces. Deliver initialization, capture and control errors outside build, suppress stale errors after disposal, and use a new `ValueKey` for explicit retries in the example.
 - Map all native failures to `ScannerException` subtypes on Android and iOS, including methods returning values. Preserve unknown codes in `UnknownScannerException`, expose diagnostics through `message` and `stacktrace` without a separate native cause API, and retain known iOS error categories during camera controls and startup.
 - Validate zoom, crop and scan delay before applying settings; report invalid configuration through `onError` and allow corrected settings on the same widget.

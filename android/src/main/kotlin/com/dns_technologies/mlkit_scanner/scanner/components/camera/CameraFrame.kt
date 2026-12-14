@@ -7,6 +7,9 @@ package com.dns_technologies.mlkit_scanner.scanner.components.camera
  * passed to [useNv21] must not escape its callback. A frame supports one access attempt.
  */
 interface CameraFrame : AutoCloseable {
+    /** Whether the displayed preview reverses the upright frame horizontally. */
+    val mirrored: Boolean get() = false
+
     /** Width of the unrotated camera buffer in pixels. */
     val width: Int
 

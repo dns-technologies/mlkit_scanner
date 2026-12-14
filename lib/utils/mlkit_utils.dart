@@ -1,12 +1,9 @@
-import 'package:mlkit_scanner/models/ios_camera.dart';
+import 'package:mlkit_scanner/models/camera.dart';
 import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
 import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 
 /// Camera discovery and idle shutdown settings available without an active capture.
 abstract class MLKitUtils {
-  /// Shared transport used for queries that do not require camera ownership.
-  static final MlKitChannel _channel = MlKitChannel();
-
   /// App-wide delay before releasing resources after the active capture is
   /// released or manually paused. Defaults to 300 milliseconds.
   ///
@@ -21,6 +18,10 @@ abstract class MLKitUtils {
   /// Throws [ArgumentError] if [value] is negative.
   static set cameraShutdownDelay(Duration value) => ScannerRuntime.cameraShutdownDelay = value;
 
-  /// Discovers selectable iOS cameras without acquiring camera ownership.
-  static Future<List<IosCamera>> getIosAvailableCameras() => _channel.getIosAvailableCameras();
+  /// Whether unsupported torch and focus requests report errors. Defaults to false.
+  static bool throwOnUnsupportedCameraFeatures = false;
+
+  /// Lists standalone and logical cameras without opening a capture.
+  /// Individual lenses of a logical camera are available only in [Camera.lenses].
+  static Future<List<Camera>> getAvailableCameras() => MlKitChannel().getAvailableCameras();
 }

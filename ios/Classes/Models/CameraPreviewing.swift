@@ -33,9 +33,6 @@ protocol CameraPreviewing: AnyObject {
     /// Cancels the pending setup or first-frame request and reports cancellation to its caller.
     func cancelPendingStart()
 
-    /// Selects the capture device while preserving the session on failure.
-    func setCamera(_ cameraData: CameraData) throws
-
     /// Applies the requested torch state or reports unsupported hardware.
     func setFlash(_ enabled: Bool) throws
 

@@ -5,8 +5,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/barcode_format.dart';
+import 'package:mlkit_scanner/models/camera.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
-import 'package:mlkit_scanner/models/ios_camera.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 import 'package:mlkit_scanner/src/widgets/frozen_preview.dart';
@@ -36,7 +36,8 @@ class BarcodeScanner extends StatefulWidget {
     this.maskBuilder = ScannerMask.new,
     this.visorBuilder = ScannerVisor.new,
     this.focusBuilder = ScannerFocus.new,
-    this.camera,
+    required this.camera,
+    this.allowLensSwitching = true,
     this.cameraPaused = false,
     this.scanning = false,
     this.barcodeFormats = const {},
@@ -95,9 +96,12 @@ class BarcodeScanner extends StatefulWidget {
   /// [ScannerFocusDetails.requestId] changes even for repeated gestures.
   final Widget Function(ScannerFocusDetails details) focusBuilder;
 
-  /// Physical iOS camera; null restores the platform default.
-  /// A non-null value on other platforms is reported through [onError].
-  final IosCamera? camera;
+  /// Camera or lens group for this capture.
+  final Camera camera;
+
+  /// Allows a logical camera to switch lenses. Disable to pin its main lens.
+  /// Individual lenses remain fixed regardless of this setting.
+  final bool allowLensSwitching;
 
   /// Whether to freeze the preview and suspend recognition.
   /// A scanner created while paused waits for resume before requesting the camera.
@@ -115,12 +119,12 @@ class BarcodeScanner extends StatefulWidget {
   /// Minimum time in milliseconds between successful recognitions, from 0 to 2147483647.
   final int scanDelay;
 
-  /// Camera and recognition settings requested by this widget, including explicit resets to the default camera or full preview.
+  /// Camera and recognition settings requested by this widget.
   ScannerConfiguration get _configuration => ScannerConfiguration(
     zoomRatio: zoomRatio,
     torchEnabled: flashEnabled,
     cropRect: cropRect,
-    iosCamera: camera,
+    camera: allowLensSwitching ? camera : camera.mainLens,
     cameraPaused: cameraPaused,
     scanEnabled: scanning,
     barcodeFormats: Set.unmodifiable(barcodeFormats),
@@ -150,13 +154,13 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _controller = BarcodeScannerController(
+      configuration: widget._configuration,
       onScan: _handleScan,
       onTorchChanged: (value) => widget.onChangeFlashState?.call(value),
       onError: _report,
       retainPreview: _retainPreview,
     );
-    _controller.applyConfiguration(widget._configuration);
-    _controller.captureState.addListener(_updateCaptureState);
+    _controller.captureState.addListener(_onCaptureStateChanged);
     _controller.initialize();
   }
 
@@ -183,7 +187,7 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
   }
 
   /// Refreshes preview and focus feedback after an ownership change.
-  void _updateCaptureState() {
+  void _onCaptureStateChanged() {
     // A different scanner can take ownership while its route is being built.
     // Update this route's feedback after that build, without delaying capture.
     if (WidgetsBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
@@ -225,15 +229,19 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
                     onError: _controller.reportError,
                   ),
             ),
-            ScannerOverlay(
-              crop: _controller.cropRect,
-              maskBuilder: widget.maskBuilder,
-              visorBuilder: widget.visorBuilder,
-              focusBuilder: widget.focusBuilder,
-              scanning: _active && _controller.isScanning,
-              focusEnabled: _active && _controller.canFocus,
-              onFocus: () => _focus(false),
-              onLockFocus: () => _focus(true),
+            ValueListenableBuilder(
+              valueListenable: _controller.activeCamera,
+              builder:
+                  (context, camera, _) => ScannerOverlay(
+                    key: ValueKey(camera),
+                    crop: _controller.cropRect,
+                    maskBuilder: widget.maskBuilder,
+                    visorBuilder: widget.visorBuilder,
+                    focusBuilder: widget.focusBuilder,
+                    scanning: _active && _controller.isScanning,
+                    focusEnabled: _active && _controller.canFocus,
+                    onFocus: _active && _controller.acceptsFocusGesture ? _focus : null,
+                  ),
             ),
           ],
         ),
@@ -310,7 +318,7 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _controller.captureState.removeListener(_updateCaptureState);
+    _controller.captureState.removeListener(_onCaptureStateChanged);
     _controller.dispose();
     super.dispose();
   }

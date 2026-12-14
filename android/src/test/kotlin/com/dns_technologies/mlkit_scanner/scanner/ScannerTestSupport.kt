@@ -4,6 +4,7 @@ import android.os.Handler
 import androidx.lifecycle.Lifecycle
 import com.dns_technologies.mlkit_scanner.scanner.components.analyzer.ImageBarcodeAnalyzer
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Camera
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraSelection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,9 @@ import org.mockito.Mockito.mock
 
 /** Construction and activation of scanners for synchronous tests. */
 internal object ScannerTestSupport {
+    /** Explicit rear camera shared by capture fixtures. */
+    val testCamera = CameraSelection(CameraSelection.BACK, "0")
+
     /** Real scanner with a ready preview and synchronous main dispatcher for frame/lifetime tests. */
     fun scannerForTest(
         camera: Camera,
@@ -30,6 +34,6 @@ internal object ScannerTestSupport {
 
     /** Activates a selected test consumer with default controls. */
     fun Scanner.captureForTest() = runBlocking {
-        capture(ScannerConfiguration())
+        capture(ScannerConfiguration(camera = testCamera))
     }
 }

@@ -26,6 +26,8 @@ internal class CameraTextureOutput(
     private var transformation: SurfaceRequest.TransformationInfo? = null
     /** Availability of frames on the current surface, including a retained paused frame. */
     private var state = CameraPreviewState.Starting
+    /** Whether the upright preview is horizontally mirrored. */
+    var mirrored = false
     /** Whether the camera is open and can deliver new preview frames. */
     private var cameraOpen = false
     /** First-frame request visible to camera callbacks until the current stream is confirmed. */
@@ -152,7 +154,7 @@ internal class CameraTextureOutput(
                 width = if (swapped) size.height else size.width,
                 height = if (swapped) size.width else size.height,
                 rotationDegrees = if (automatic) 0 else rotation,
-                mirrored = false,
+                mirrored = mirrored,
                 state = state,
                 cropRect = crop,
             )

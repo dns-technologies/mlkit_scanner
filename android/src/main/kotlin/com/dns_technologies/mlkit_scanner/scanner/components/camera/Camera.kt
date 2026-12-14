@@ -61,6 +61,7 @@ interface Camera {
         analysisExecutor: ExecutorService,
         onAvailabilityChanged: OnCameraAvailabilityChanged,
         onError: OnError,
+        selection: CameraSelection,
     ): Deferred<Unit>
 
     /** Sets the frame callback for current and future bindings. Passing null leaves only the preview active. */

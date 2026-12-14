@@ -3,6 +3,8 @@ package com.dns_technologies.mlkit_scanner
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import com.dns_technologies.mlkit_scanner.PluginError.Companion.fail
 import com.dns_technologies.mlkit_scanner.permissions.PermissionGateway
@@ -11,6 +13,7 @@ import com.dns_technologies.mlkit_scanner.scanner.components.analyzer.mlkit.Mlki
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewState
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.x.XCamera
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.x.CameraCatalog
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
 import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
 import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireBoolean
@@ -126,6 +129,7 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         }
         try {
             when (call.method) {
+                "getAvailableCameras" -> getAvailableCameras(result)
                 "subscribePreview" -> {
                     previewId = (call.arguments.requireMap()["subscriptionId"] as? String)
                         ?.takeIf { it.isNotEmpty() } ?: throw PluginError.InvalidArguments
@@ -146,6 +150,19 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         } catch (error: Exception) {
             result.fail(error)
         }
+    }
+
+    /** Lists cameras and their lenses without opening a capture. */
+    private fun getAvailableCameras(result: Result) {
+        val app = context ?: throw PluginError.CameraSessionDisposed
+        val provider = ProcessCameraProvider.getInstance(app)
+        provider.addListener({
+            try {
+                result.success(CameraCatalog.describe(CameraCatalog.available(provider.get())))
+            } catch (error: Exception) {
+                result.fail(PluginError.CameraError("Failed to discover cameras", cause = error))
+            }
+        }, ContextCompat.getMainExecutor(app))
     }
 
     /** Runs a command for the current capture and rejects requests from former owners. */

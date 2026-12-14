@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
+import 'package:mlkit_scanner/models/camera.dart';
 
 import 'scanner_configuration.dart';
 
@@ -31,6 +32,9 @@ abstract interface class ScannerConsumer {
   /// Observable ownership and control readiness.
   ValueListenable<ScannerCaptureState> get captureState;
 
+  /// Last camera activated for this consumer, including any pinned physical lens.
+  ValueListenable<Camera?> get activeCamera;
+
   /// Desired settings with any temporary restrictions on recognition applied.
   ScannerConfiguration get configuration;
 
@@ -57,6 +61,9 @@ abstract interface class ScannerConsumer {
 
   /// Updates this consumer's ownership and control readiness.
   void setCaptureState(ScannerCaptureState state);
+
+  /// Publishes the camera whose controls are ready for use.
+  void setActiveCamera(Camera camera);
 
   /// Delivers the eligible barcodes from one frame of the active subscription.
   void addScanResult(List<Barcode> barcodes);

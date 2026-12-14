@@ -123,7 +123,7 @@ internal class Scanner(
         analysis.pause()
         runOperation { id ->
             currentCoroutineContext().ensureActive()
-            awaitCameraReady()
+            awaitCameraReady(configuration)
             cropArea = configuration.cropArea
             applyControls(id, configuration)
             if (pendingCapture !== capture) throw CancellationException("Camera configuration was interrupted")
@@ -305,13 +305,14 @@ internal class Scanner(
     }
 
     /** Starts the camera for the borrowed Activity and waits until controls are available. */
-    private suspend fun awaitCameraReady() {
+    private suspend fun awaitCameraReady(configuration: ScannerConfiguration) {
         try {
             camera.bind(
                 lifecycleOwner = lifecycleOwner ?: throw PluginError.CameraSessionDisposed,
                 analysisExecutor = analysis.getOrCreateAnalysisExecutor(),
                 onAvailabilityChanged = ::onAvailabilityChanged,
                 onError = { error -> if (!isDisposed) dispose(error) },
+                selection = configuration.camera,
             ).await()
         } catch (error: Exception) {
             if (error is CancellationException || error is PluginError.CameraError) throw error

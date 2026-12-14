@@ -17,6 +17,7 @@ internal class XCameraFrame(
     private val nv21Converter: ImageProxyNv21Converter,
     previewWidth: Int,
     previewHeight: Int,
+    override val mirrored: Boolean = false,
 ) : LumaSamplingFrame {
     override val rotationDegree: Int = imageProxy.imageInfo.rotationDegrees
 

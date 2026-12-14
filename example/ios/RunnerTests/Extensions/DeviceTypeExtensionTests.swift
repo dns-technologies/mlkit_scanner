@@ -8,6 +8,7 @@ final class DeviceTypeExtensionTests: XCTestCase {
             (.builtInWideAngleCamera, 0),
             (.builtInTelephotoCamera, 1),
             (.builtInDualCamera, 2),
+            (.builtInTrueDepthCamera, 7),
         ]
         if #available(iOS 13.0, *) {
             values += [
@@ -17,6 +18,7 @@ final class DeviceTypeExtensionTests: XCTestCase {
             ]
         }
 
+        XCTAssertEqual(Set(AVCaptureDevice.DeviceType.discoveryTypes), Set(values.map { $0.0 }))
         for (type, code) in values {
             XCTAssertEqual(type.code, code)
             XCTAssertEqual(AVCaptureDevice.DeviceType.fromCode(code), type)

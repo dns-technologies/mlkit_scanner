@@ -19,8 +19,6 @@ void main() => group('$ScannerOverlay', () {
               visorBuilder: (_) => const SizedBox.shrink(),
               scanning: false,
               focusEnabled: false,
-              onFocus: () {},
-              onLockFocus: () {},
             ),
           ),
         ),
@@ -48,14 +46,7 @@ void main() => group('$ScannerOverlay', () {
         child: SizedBox(
           width: 200,
           height: 100,
-          child: ScannerOverlay(
-            crop: crop,
-            scanning: true,
-            visorBuilder: (_) => const SizedBox(key: key),
-            focusEnabled: false,
-            onFocus: () {},
-            onLockFocus: () {},
-          ),
+          child: ScannerOverlay(crop: crop, scanning: true, visorBuilder: (_) => const SizedBox(key: key), focusEnabled: false),
         ),
       ),
     );
@@ -85,8 +76,6 @@ void main() => group('$ScannerOverlay', () {
                   crop: const CropRect(scaleWidth: .5, scaleHeight: .5),
                   scanning: true,
                   focusEnabled: false,
-                  onFocus: () {},
-                  onLockFocus: () {},
                   visorBuilder:
                       (_) => Stack(
                         clipBehavior: clip,
@@ -129,9 +118,7 @@ void main() => group('$ScannerOverlay', () {
           home: Center(
             child: SizedBox.fromSize(
               size: size,
-              child: RepaintBoundary(
-                child: ScannerOverlay(crop: crop, scanning: true, focusEnabled: true, onFocus: () {}, onLockFocus: () {}),
-              ),
+              child: RepaintBoundary(child: ScannerOverlay(crop: crop, scanning: true, focusEnabled: true, onFocus: (_) {})),
             ),
           ),
         ),
@@ -229,8 +216,7 @@ abstract final class _OverlayFrames {
                 crop: const CropRect(scaleWidth: .8, scaleHeight: .6, offsetX: .2, offsetY: -.2),
                 scanning: true,
                 focusEnabled: true,
-                onFocus: () {},
-                onLockFocus: () {},
+                onFocus: (_) {},
               ),
             ),
           ),

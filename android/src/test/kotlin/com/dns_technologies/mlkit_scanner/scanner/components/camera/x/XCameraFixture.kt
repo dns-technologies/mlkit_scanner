@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner.scanner.components.camera.x
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testCamera
 import android.graphics.Rect
 import android.util.Rational
 import android.util.Size
@@ -25,6 +26,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.Observer
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraAvailability
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraSelection
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.OnCameraFrame
 import java.util.concurrent.ExecutorService
 import kotlinx.coroutines.Deferred
@@ -49,6 +51,8 @@ internal class XCameraFixture {
     val deviceState = RecordingLiveData(CameraState.create(CameraState.Type.OPEN))
     val zoomState = MutableLiveData<ZoomState>()
     val groups = mutableListOf<UseCaseGroup>()
+    val targets = mutableListOf(CameraTarget(testCamera, CameraSelector.DEFAULT_BACK_CAMERA, supportsPointFocus = true))
+    val selectors = mutableListOf<CameraSelector>()
     val previews = mutableListOf<CameraPreviewDescription?>()
     val errors = mutableListOf<Exception>()
     val availability = mutableListOf<CameraAvailability>()
@@ -70,19 +74,20 @@ internal class XCameraFixture {
         doAnswer { it.getArgument<TextureRegistry.SurfaceProducer.Callback?>(0)?.let { callback -> surfaceCallback = callback }; null }.`when`(producer).setCallback(anyValue())
         doAnswer {
             groups += it.getArgument<UseCaseGroup>(2)
+            selectors += it.getArgument<CameraSelector>(1)
             bindAction()
         }.`when`(provider).bindToLifecycle(
             anyValue<LifecycleOwner>(), anyValue<CameraSelector>(), anyValue<UseCaseGroup>(),
         )
-        camera = XCamera(RuntimeEnvironment.getApplication(), producer, previews::add) { future }
+        camera = XCamera(RuntimeEnvironment.getApplication(), producer, previews::add, cameras = { targets }) { future }
         camera.setFrameReceiver { onFrame(it) }
     }
 
-    fun start(completeProvider: Boolean = true) {
+    fun start(completeProvider: Boolean = true, selection: CameraSelection = testCamera) {
         readiness = camera.bind(lifecycleOwner, executor, {
             availability += it
             onAvailability(it)
-        }, errors::add)
+        }, errors::add, selection)
         if (acknowledged !== readiness) {
             acknowledged = readiness
             readiness.invokeOnCompletion { error ->

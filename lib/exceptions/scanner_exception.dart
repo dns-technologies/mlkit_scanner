@@ -18,6 +18,7 @@ class ScannerException extends PlatformException {
     '6' => ZoomUnavailableException._(exception),
     '8' => CameraSessionDisposedException._(exception),
     '9' => CameraException._(exception),
+    '10' => FocusUnavailableException._(exception),
     _ => UnknownScannerException._(exception),
   };
 
@@ -62,6 +63,13 @@ class FlashUnavailableException extends ScannerException {
   FlashUnavailableException({super.message, super.stacktrace}) : super(code: '4');
 
   FlashUnavailableException._(super.exception) : super._fromPlatformException();
+}
+
+/// The active camera does not support point focus.
+class FocusUnavailableException extends ScannerException {
+  FocusUnavailableException({super.message, super.stacktrace}) : super(code: '10');
+
+  FocusUnavailableException._(super.exception) : super._fromPlatformException();
 }
 
 /// Native command arguments are missing or invalid (channel code `5`).

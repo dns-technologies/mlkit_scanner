@@ -14,8 +14,7 @@ class ScannerOverlay extends StatefulWidget {
     this.visorBuilder = ScannerVisor.new,
     this.focusBuilder = ScannerFocus.new,
     required this.focusEnabled,
-    required this.onFocus,
-    required this.onLockFocus,
+    this.onFocus,
   });
 
   /// Recognition area whose center also anchors focus feedback.
@@ -33,14 +32,11 @@ class ScannerOverlay extends StatefulWidget {
   /// Focus indicators covering the entire preview.
   final Widget Function(ScannerFocusDetails details) focusBuilder;
 
-  /// Whether taps and long presses can change the focus mode.
+  /// Whether the active camera can display feedback for a focus request.
   final bool focusEnabled;
 
-  /// Called on a tap to request continuous autofocus at the crop center.
-  final VoidCallback onFocus;
-
-  /// Called on a long press to lock focus at the crop center.
-  final VoidCallback onLockFocus;
+  /// Requests continuous focus on tap or locked focus on long press. Null disables gestures.
+  final ValueChanged<bool>? onFocus;
 
   @override
   State<ScannerOverlay> createState() => _ScannerOverlayState();
@@ -48,7 +44,10 @@ class ScannerOverlay extends StatefulWidget {
 
 /// Tracks focus requests independently of how the current builder displays them.
 class _ScannerOverlayState extends State<ScannerOverlay> {
+  /// Sequence number of the latest supported gesture.
   int _requestId = 0;
+
+  /// Whether the latest gesture requested a focus lock.
   bool _focusLocked = false;
 
   @override
@@ -60,24 +59,22 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
     }
   }
 
+  /// Updates the focus indicator and requests the corresponding mode.
   void _focus(bool locked) {
-    if (!widget.focusEnabled) return;
-    setState(() {
-      _requestId++;
-      _focusLocked = locked;
-    });
-    if (locked) {
-      widget.onLockFocus();
-    } else {
-      widget.onFocus();
+    if (widget.focusEnabled) {
+      setState(() {
+        _requestId++;
+        _focusLocked = locked;
+      });
     }
+    widget.onFocus?.call(locked);
   }
 
   @override
   Widget build(BuildContext context) => GestureDetector(
     behavior: HitTestBehavior.opaque,
-    onTap: widget.focusEnabled ? () => _focus(false) : null,
-    onLongPress: widget.focusEnabled ? () => _focus(true) : null,
+    onTap: widget.onFocus == null ? null : () => _focus(false),
+    onLongPress: widget.onFocus == null ? null : () => _focus(true),
     child: LayoutBuilder(builder: _buildOverlay),
   );
 

@@ -32,7 +32,7 @@ class ScannerResources {
   Future<void> open() async {
     final current = _subscription ??= _PreviewSubscription(_channel, _preview);
     try {
-      await current.open();
+      await current.opened;
     } catch (_) {
       if (identical(_subscription, current)) _subscription = null;
       await current.close();
@@ -88,14 +88,11 @@ class _PreviewSubscription {
   /// Subscription ID shared by the initial snapshot and subsequent preview events.
   final _id = MlKitChannel.newId();
 
-  /// Shared completion of the initial preview request.
-  Future<void>? _opening;
+  /// Starts the preview request on first access and shares its completion for this subscription.
+  late final Future<void> opened = _subscribe();
 
   /// Listener for native preview updates, or null once the subscription is closed.
   StreamSubscription<PreviewEvent>? _events;
-
-  /// Starts delivery once and waits for the initial snapshot or a newer update.
-  Future<void> open() => _opening ??= _subscribe();
 
   /// Starts preview delivery. An update received during startup takes precedence over the initial snapshot.
   Future<void> _subscribe() async {

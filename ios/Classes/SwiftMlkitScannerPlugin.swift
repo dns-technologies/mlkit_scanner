@@ -100,7 +100,7 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
                     self?.publishPreview(nil)
                     reply(nil)
                 }
-            case "getIosAvailableCameras":
+            case "getAvailableCameras":
                 reply(CameraUtil.availableCameras())
             default:
                 try executeScoped(call.method, values: values, reply: reply)

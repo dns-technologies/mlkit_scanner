@@ -13,7 +13,7 @@ recognition, or support web and desktop platforms.
 - Barcode recognition within a configurable area.
 - Declarative zoom, torch, pause and recognition controls.
 - Tap to focus and long press to lock focus.
-- iOS camera discovery and selection.
+- Per-scanner camera selection on Android and iOS.
 
 ## Installation
 
@@ -52,23 +52,62 @@ plugin requests runtime permission when capture starts.
 ## Declarative usage
 
 Keep desired settings in your Flutter state and pass them to `BarcodeScanner`.
-Rebuilding the same widget updates its configuration; no initialization callback
-or public scanner controller is needed. `onScan` is required.
+Both `camera` and `onScan` are required. Rebuilding the same widget updates
+its configuration.
 
-This complete example starts recognition explicitly with `scanning: true`, shows
-errors, and recreates only the failed scanner when the user retries:
+This example lets the user choose a camera, starts recognition with
+`scanning: true` and offers a retry if the scanner fails.
 
 ```dart
 import 'package:flutter/material.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
 
 /// Starts the scanner sample.
-void main() => runApp(const MaterialApp(home: ScannerPage()));
+void main() => runApp(MaterialApp(home: CameraPicker()));
+
+/// Lists selectable cameras before opening the scanner.
+class CameraPicker extends StatelessWidget {
+  CameraPicker({super.key});
+
+  final _cameras = MLKitUtils.getAvailableCameras();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: FutureBuilder<List<Camera>>(
+        future: _cameras,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) return Text('${snapshot.error}');
+          final cameras = snapshot.data;
+          if (cameras == null) return const CircularProgressIndicator();
+          if (cameras.isEmpty) return const Text('No camera available');
+          return ListView(
+            children: [
+              for (final camera in cameras)
+                ListTile(
+                  title: Text('${camera.position.name} · ${camera.id}'),
+                  subtitle: Text(camera.isLogical ? 'Camera group' : 'Standalone camera'),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ScannerPage(camera: camera),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
 
 /// Demonstrates desired-state scanner controls.
 class ScannerPage extends StatefulWidget {
   /// Creates the sample page.
-  const ScannerPage({super.key});
+  const ScannerPage({required this.camera, super.key});
+
+  /// Camera selected for scanning.
+  final Camera camera;
 
   /// Owns desired settings and the most recent result.
   @override
@@ -116,6 +155,7 @@ class _ScannerPageState extends State<ScannerPage> {
             height: 240,
             child: BarcodeScanner(
               key: ValueKey(_retryCount),
+              camera: widget.camera,
               zoomRatio: 1,
               flashEnabled: false,
               cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5),
@@ -160,7 +200,8 @@ inside a bounded `Column`. Customize the three visual layers independently with
 | `maskBuilder` | `ScannerMask.new` | Dims the preview outside the recognition area. |
 | `visorBuilder` | `ScannerVisor.new` | Green corners while scanning, grey otherwise. |
 | `focusBuilder` | `ScannerFocus.new` | Focus pulse and lock indicator. |
-| `camera` | `null` | Default camera. iOS only; passing `null` again restores the default. |
+| `camera` | Required | Standalone camera, logical camera or individual lens selected by the app. |
+| `allowLensSwitching` | `true` | Let a camera group choose the active lens. Set to `false` to use its main lens. |
 | `cameraPaused` | `false` | Freezes preview and stops recognition; camera resources expire after the shutdown grace period. |
 | `scanning` | `false` | Enables barcode recognition when the scanner can capture. |
 | `barcodeFormats` | `const {}` | Set of formats to recognize. An empty set enables all supported formats. |
@@ -176,8 +217,7 @@ Enabling the torch on a camera without one also produces an error.
 `scanDelay` must be an integer from `0` to `2147483647`. Crop scales must be finite
 and positive; offsets must be finite. Invalid configuration is reported through
 `onError` without replacing the last accepted settings. Correct the properties
-and rebuild to apply a valid configuration. Passing a non-null `camera` on Android
-reports `UnsupportedError`; Android uses the default back camera.
+and rebuild to apply a valid configuration.
 
 A scanner displays its preview without recognizing barcodes until `scanning` is
 `true`. Set `scanning: false` to stop recognition while keeping the preview active.
@@ -207,15 +247,42 @@ waits for the last confirmed zoom and torch settings and a focus reset.
 If restoration fails, the scanner releases the capture and reports the error
 through `onError`.
 
-Discover iOS cameras with `await MLKitUtils.getIosAvailableCameras()` and pass a
-returned `IosCamera` to `camera`. Discovery does not require a scanner controller.
-Call it only on iOS and handle its future's errors independently. The single-screen
-[example](example/lib/main.dart) demonstrates discovery, null resets, zoom, crop,
-torch, recognition delay and per-scanner retry.
+### Camera selection
 
-`IosCamera` selects by `IosCameraType` and `IosCameraPosition`, not by a device ID.
-Selection depends on available hardware. Changing the camera may restart capture;
-choose zoom and torch settings supported by the new camera.
+Call `await MLKitUtils.getAvailableCameras()` before building the scanner.
+The list contains standalone cameras and logical camera groups. Each group's
+physical lenses appear only in `camera.lenses`. Pass the camera itself or
+one of its lenses to `BarcodeScanner(camera: ...)`. If the list is empty,
+show a camera unavailable message.
+
+To restore a saved selection, match both `id` and `isLogical`. A group and a
+physical lens can share an ID. If the saved camera is missing, ask the user
+to choose another one.
+
+```dart
+Future<Camera?> restoreCamera(String id, bool isLogical) async {
+  final cameras = await MLKitUtils.getAvailableCameras();
+  final choices = cameras.expand((camera) => [camera, ...camera.lenses]);
+  return choices.where((c) => c.id == id && c.isLogical == isLogical).firstOrNull;
+}
+```
+
+Each scanner keeps its own selection. An individual lens stays fixed. A group
+can switch lenses automatically unless `allowLensSwitching` is false. In that case
+the scanner opens `camera.mainLens`. On Android the main lens is estimated by
+comparing fields of view, with a stable ID order when optical data is missing.
+
+Check `hasTorch`, `supportsPointFocus`, `minZoomRatio` and `maxZoomRatio`
+on the selected camera or the pinned lens. The [example](example/lib/main.dart)
+opens the first rear camera with `isLogical == true`, falling back to the first
+standalone rear camera. The picker shows the lenses of each group separately.
+If there are no rear cameras, it waits for a manual selection.
+
+Without point focus, the scanner omits focus feedback. Without a torch,
+requesting `flashEnabled: true` has no effect. Set
+`MLKitUtils.throwOnUnsupportedCameraFeatures = true` to report unsupported
+requests through `onError` while keeping recognition active. The flag defaults
+to `false` and applies to subsequent commands across all scanners.
 
 `onChangeFlashState` reports actual torch changes on iOS. Keep observed torch state
 separate from `flashEnabled` when the UI needs to distinguish desired and actual
@@ -244,6 +311,7 @@ from any builder to hide its layer. Recognition and focus gestures stay active.
 
 ```dart
 BarcodeScanner(
+  camera: camera,
   scanning: true,
   onScan: (barcode) => debugPrint(barcode.rawValue),
   maskBuilder: (_) => const SizedBox.shrink(),
@@ -259,6 +327,7 @@ preview. To change the dimming color or opacity, reuse `ScannerMask`.
 
 ```dart
 BarcodeScanner(
+  camera: camera,
   scanning: true,
   onScan: (barcode) => debugPrint(barcode.rawValue),
   cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5),
@@ -275,6 +344,7 @@ when the crop is offset.
 
 ```dart
 BarcodeScanner(
+  camera: camera,
   scanning: true,
   onScan: (barcode) => debugPrint(barcode.rawValue),
   cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5, offsetX: .2),
@@ -308,6 +378,7 @@ stays at the bottom of the preview without a lock icon or animation.
 
 ```dart
 BarcodeScanner(
+  camera: camera,
   scanning: true,
   onScan: (barcode) => debugPrint(barcode.rawValue),
   focusBuilder: (focus) => Align(
@@ -341,6 +412,7 @@ QR codes and EAN-13, use the following widget.
 
 ```dart
 BarcodeScanner(
+  camera: camera,
   scanning: true,
   barcodeFormats: const {BarcodeFormat.qrCode, BarcodeFormat.ean13},
   onScan: (barcode) => debugPrint(barcode.rawValue),
@@ -366,6 +438,7 @@ to EAN-13, then use the first barcode if neither matches.
 final inventory = RegExp(r'^SKU-[0-9]{6}$');
 
 BarcodeScanner(
+  camera: camera,
   scanning: true,
   barcodeFormats: const {BarcodeFormat.code128, BarcodeFormat.ean13},
   selectBarcode: (codes) {
@@ -428,6 +501,7 @@ the same codes and Dart types:
 | `7` or unrecognized | `UnknownScannerException` | Unexpected native failure. |
 | `8` | `CameraSessionDisposedException` | Camera session was disposed. |
 | `9` | `CameraException` | Camera operation failed. |
+| `10` | `FocusUnavailableException` | Point focus is unavailable. |
 
 Match exception types instead of messages. `UnknownScannerException` retains the
 original code, including codes introduced by a newer native implementation.
@@ -470,7 +544,7 @@ When upgrading from 0.6.0 to 0.7.0, replace the previous API as follows:
 | `initialArguments: IosScannerParameters(...)` | Pass `zoomRatio`, `cropRect` and `camera` directly. |
 | `ScannerParameters.cropRect` / `setCropArea(rect)` | `cropRect: rect`; `null` restores the full visible preview. |
 | `AndroidScannerParameters.zoom`, `IosScannerParameters.zoom` / `setZoom(value)` | `zoomRatio: ratio`; convert the zoom scale as described below. |
-| `IosScannerParameters.camera` / `setIosCamera(position: ..., type: ...)` | `camera: IosCamera(position: ..., type: ...)`; `null` selects the default. |
+| `IosScannerParameters.camera` / `setIosCamera(position: ..., type: ...)` | Pass the selected `Camera` to the required `BarcodeScanner.camera` parameter. |
 | `toggleFlash()` | Toggle your boolean state and pass `flashEnabled: enabled`. |
 | `pauseCamera()` / `resumeCamera()` | Set `cameraPaused` to `true` / `false`. |
 | `startScan(delay)` | Set `scanning: true` and `scanDelay: delay`. |
@@ -510,16 +584,16 @@ relying on a camera staying warm.
 If you imported `widgets/camera_preview.dart` directly, its previous standalone
 camera lifecycle is removed. `CameraPreview` now renders supplied texture metadata;
 it does not initialize or own the camera. Use
-`BarcodeScanner(scanning: false, onScan: ...)` for a managed preview without recognition.
+`BarcodeScanner(camera: camera, scanning: false, onScan: ...)` for a managed preview without recognition.
 
 Direct integrations with `platform/ml_kit_channel.dart` also require changes.
-`MlKitChannel` is now final, and capture, event and preview contracts use ownership
+`capture` requires a `camera` entry in its configuration. `MlKitChannel` is now final, and capture, event and preview contracts use ownership
 handles and subscriptions. Dart assigns preview IDs and distributes each native
 preview event to the active listeners. Raw `subscribePreview` calls now send
 `subscriptionId` and receive a snapshot with `description`. Rebuild the native
 plugin together with the Dart package. Prefer the exported widget and `MLKitUtils` APIs.
-`MLKitUtils.getIosAvailableCameras()` remains available without a controller;
-call it only on iOS and handle errors through its returned future.
+Replace `MLKitUtils.getIosAvailableCameras()` with `MLKitUtils.getAvailableCameras()`
+on Android and iOS.
 
 ## Navigation and resource lifetime
 
@@ -543,7 +617,7 @@ recognition but still allows the widget to request the camera.
 ```dart
 TickerMode(
   enabled: selectedIndex == index,
-  child: BarcodeScanner(scanning: true, onScan: onScan),
+  child: BarcodeScanner(camera: camera, scanning: true, onScan: onScan),
 )
 ```
 

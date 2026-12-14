@@ -16,6 +16,12 @@ class Barcode(
     val valueType: Int,
     val boundingBox: List<Double>? = null,
 ) {
+    /** Maps an upright detection into the mirrored front preview. */
+    internal fun mirrored(): Barcode {
+        val box = boundingBox ?: return this
+        return Barcode(rawValue, displayValue, format, valueType, listOf(1 - box[2], box[1], 1 - box[0], box[3]))
+    }
+
     /** Serializes barcode values into a string-keyed map. */
     fun toMap(): Map<String, Any?> = buildMap {
         put("raw_value", rawValue)

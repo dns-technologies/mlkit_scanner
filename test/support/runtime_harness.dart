@@ -4,11 +4,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
+import 'package:mlkit_scanner/models/camera.dart';
+import 'package:mlkit_scanner/models/camera_position.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
+
+/// Rear camera for tests that exercise the scanner controls.
+const testCamera = Camera(id: 'rear', position: CameraPosition.back, hasTorch: true, supportsPointFocus: true);
+
+/// Initial settings for a scanner with an explicit camera.
+const testConfiguration = ScannerConfiguration(camera: testCamera);
 
 /// Shared platform-channel fixture for scanner tests.
 class RuntimeHarness {
@@ -76,9 +84,12 @@ class RuntimeHarness {
   }
 
   BarcodeScannerController controller({bool scanning = false, ValueChanged<Barcode>? onScan, ValueChanged<bool>? onTorchChanged}) {
-    final controller = BarcodeScannerController(onScan: (barcodes) => onScan?.call(barcodes.single), onTorchChanged: onTorchChanged);
+    final controller = BarcodeScannerController(
+      configuration: testConfiguration.copyWith(scanEnabled: scanning),
+      onScan: (barcodes) => onScan?.call(barcodes.single),
+      onTorchChanged: onTorchChanged,
+    );
     controllers.add(controller);
-    controller.applyConfiguration(ScannerConfiguration(scanEnabled: scanning));
     controller.initialize(runtime: runtime);
     return controller;
   }

@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner.scanner
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testCamera
 import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.captureForTest
 import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.scannerForTest
 import android.os.Handler
@@ -63,12 +64,12 @@ internal class ScannerTest {
         fun `capture retains formats across scan pauses and resets them on the next capture`() = runBlocking {
             val fixture = Fixture()
             try {
-                fixture.scanner.capture(ScannerConfiguration(barcodeFormats = 256 or 32))
+                fixture.scanner.capture(ScannerConfiguration(camera = testCamera, barcodeFormats = 256 or 32))
                 fixture.scanner.startScan(0)
                 fixture.scanner.pauseScan()
                 fixture.scanner.startScan(0)
                 assertEquals(256 or 32, fixture.analyzer.barcodeFormats)
-                fixture.scanner.capture(ScannerConfiguration())
+                fixture.scanner.capture(ScannerConfiguration(camera = testCamera))
                 assertEquals(0, fixture.analyzer.barcodeFormats)
             } finally {
                 fixture.scanner.dispose()
@@ -117,6 +118,22 @@ internal class ScannerTest {
             fixture.emitFrame()
 
             assertEquals(Rect(180, 320, 540, 960), fixture.lastCropRect)
+        }
+
+        @Test
+        fun `front preview mirrors the recognition area and barcode bounds`() {
+            val barcode = Barcode("code", null, 1, 1, listOf(0.0, 0.25, 0.25, 0.5))
+            val fixture = Fixture(analysisResult = listOf(barcode))
+            val received = mutableListOf<List<Barcode>>()
+            fixture.scanner.subscribeToScanResults(received::add)
+            fixture.scanner.captureForTest()
+            fixture.scanner.setCropArea(RecognizeVisorCropRect(scaleWidth = 0.5, centerOffsetX = 0.5))
+            fixture.scanner.startScan(periodMs = 0)
+
+            fixture.emitFrame(mirror = true)
+
+            assertEquals(Rect(0, 0, 360, 1280), fixture.lastCropRect)
+            assertEquals(listOf(0.75, 0.25, 1.0, 0.5), received.single().single().boundingBox)
         }
 
         @Test
@@ -336,9 +353,10 @@ internal class ScannerTest {
                 currentTimeMs = value
             }
 
-            fun emitFrame() {
+            fun emitFrame(mirror: Boolean = false) {
                 camera.emitFrame(
                     object : CameraFrame {
+                        override val mirrored = mirror
                         override val width = 720
                         override val height = 1280
                         override val rotationDegree = 0
@@ -415,6 +433,7 @@ internal class ScannerTest {
                 analysisExecutor: ExecutorService,
                 onAvailabilityChanged: OnCameraAvailabilityChanged,
                 onError: OnError,
+                selection: com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraSelection,
             ): Deferred<Unit> {
                 isReady = true
                 onAvailabilityChanged(com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraAvailability.Open)
@@ -502,7 +521,7 @@ internal class ScannerTest {
                 doReturn(focus).`when`(f.camera).resetFocus()
                 f.scanner.select(f.first)
 
-                val capture = f.calls.async { f.scanner.capture(ScannerConfiguration(zoomRatio = 3F)) }
+                val capture = f.calls.async { f.scanner.capture(ScannerConfiguration(camera = testCamera, zoomRatio = 3F)) }
                 f.open()
 
                 assertFalse(capture.isCompleted)
@@ -527,7 +546,7 @@ internal class ScannerTest {
                 doReturn(torch).`when`(f.camera).setTorch(true)
                 val configure = f.calls.async {
                     f.scanner.select(f.first)
-                    f.scanner.capture(ScannerConfiguration(zoomRatio = 3F, torchEnabled = true))
+                    f.scanner.capture(ScannerConfiguration(camera = testCamera, zoomRatio = 3F, torchEnabled = true))
                 }
                 zoom.complete(Unit)
                 verify(f.camera).setTorch(true)
@@ -597,7 +616,7 @@ internal class ScannerTest {
             val f = Fixture()
             val failure = IllegalStateException("binding")
             val cleanup = IllegalStateException("dispose")
-            doThrow(failure).`when`(f.camera).bind(anyValue(), anyValue(), anyValue(), anyValue())
+            doThrow(failure).`when`(f.camera).bind(anyValue(), anyValue(), anyValue(), anyValue(), anyValue())
             doThrow(cleanup).`when`(f.camera).dispose()
             val result = f.capture()
             val error = runCatching { result.await() }.exceptionOrNull()
@@ -773,7 +792,7 @@ internal class ScannerTest {
                 assertEquals(1, f.boundOwners.size)
                 f.scanner.select(f.second)
                 val capture = f.calls.async {
-                    f.scanner.capture(ScannerConfiguration(zoomRatio = 4F, torchEnabled = true))
+                    f.scanner.capture(ScannerConfiguration(camera = testCamera, zoomRatio = 4F, torchEnabled = true))
                 }
                 assertEquals(2, f.boundOwners.size)
                 assertSame(replacement, f.boundOwners.last().lifecycle)
@@ -844,7 +863,7 @@ internal class ScannerTest {
                 clearInvocations(f.camera)
 
                 f.scanner.select(f.second)
-                f.scanner.capture(ScannerConfiguration())
+                f.scanner.capture(ScannerConfiguration(camera = testCamera))
 
                 verify(f.camera, never()).setZoomRatio(anyFloat())
                 verify(f.camera, never()).setTorch(anyBoolean())
@@ -861,7 +880,7 @@ internal class ScannerTest {
                 clearInvocations(f.camera)
 
                 f.scanner.select(f.second)
-                f.scanner.capture(ScannerConfiguration(torchEnabled = true))
+                f.scanner.capture(ScannerConfiguration(camera = testCamera, torchEnabled = true))
 
                 verify(f.camera).setTorch(true)
                 verify(f.camera, never()).setZoomRatio(anyFloat())
@@ -880,7 +899,7 @@ internal class ScannerTest {
                 clearInvocations(f.camera)
 
                 f.scanner.select(f.second)
-                f.scanner.capture(ScannerConfiguration(torchEnabled = true))
+                f.scanner.capture(ScannerConfiguration(camera = testCamera, torchEnabled = true))
 
                 verify(f.camera).setTorch(true)
                 assertTrue(f.cameraTorch)
@@ -899,7 +918,7 @@ internal class ScannerTest {
                 clearInvocations(f.camera)
 
                 f.scanner.select(f.second)
-                f.scanner.capture(ScannerConfiguration())
+                f.scanner.capture(ScannerConfiguration(camera = testCamera))
                 old.await()
 
                 assertTrue(pending.isCancelled)
@@ -915,7 +934,7 @@ internal class ScannerTest {
             try {
                 f.activate()
                 f.scanner.select(f.second)
-                f.scanner.capture(ScannerConfiguration(zoomRatio = 4F, torchEnabled = true))
+                f.scanner.capture(ScannerConfiguration(camera = testCamera, zoomRatio = 4F, torchEnabled = true))
                 verify(f.camera).setZoomRatio(4F)
                 verify(f.camera).setTorch(true)
                 f.scanner.startScan(120)
@@ -934,7 +953,7 @@ internal class ScannerTest {
                 assertTrue(f.posts.isNotEmpty())
                 f.scanner.releaseCapture()
                 f.scanner.select(f.first)
-                f.scanner.capture(ScannerConfiguration())
+                f.scanner.capture(ScannerConfiguration(camera = testCamera))
                 f.scanner.startScan(0)
                 f.drain()
                 assertTrue(f.results.isEmpty())
@@ -1416,7 +1435,7 @@ internal class ScannerTest {
                         failed = it.getArgument(3)
                     }
                     readiness
-                }.`when`(camera).bind(anyValue(), anyValue(), anyValue(), anyValue())
+                }.`when`(camera).bind(anyValue(), anyValue(), anyValue(), anyValue(), anyValue())
                 doReturn(BARCODES).`when`(analyzer).analyze(anyValue(), anyValue(), anyValue())
 
                 scanner = Scanner(camera, analyzer, handler, { _, cause -> released += cause },
@@ -1426,7 +1445,7 @@ internal class ScannerTest {
 
             fun capture(): Deferred<Unit> {
                 scanner.select(first)
-                return calls.async { scanner.capture(ScannerConfiguration()) }
+                return calls.async { scanner.capture(ScannerConfiguration(camera = testCamera)) }
             }
 
             suspend fun activate() {
@@ -1695,7 +1714,7 @@ internal class ScannerTest {
                     it.getArgument<com.dns_technologies.mlkit_scanner.scanner.components.camera.OnCameraAvailabilityChanged>(2)(
                         com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraAvailability.Open)
                     CompletableDeferred(Unit)
-                }.`when`(camera).bind(anyValue(), anyValue(), anyValue(), anyValue())
+                }.`when`(camera).bind(anyValue(), anyValue(), anyValue(), anyValue(), anyValue())
                 startCamera()
                 scanner.startScan(0)
             }

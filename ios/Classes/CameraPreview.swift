@@ -122,9 +122,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
                 return
             }
             do {
-                guard let camera = AVCaptureDevice.default(data.type, for: .video, position: data.position) else {
-                    throw MlKitPluginError.initCameraError
-                }
+                let camera = try CameraUtil.resolve(data)
                 let input = try AVCaptureDeviceInput(device: camera)
                 let video = AVCaptureVideoDataOutput()
                 video.alwaysDiscardsLateVideoFrames = true
@@ -158,10 +156,10 @@ final class CameraPreview: NSObject, CameraPreviewing {
     }
 
     /// Selects the capture device while preserving the session on failure.
-    func setCamera(_ data: CameraData) throws {
+    private func setCamera(_ data: CameraData) throws {
         let device = try sync {
             guard let session = session, !closed else { throw MlKitPluginError.cameraIsNotInitialized }
-            guard let device = AVCaptureDevice.default(data.type, for: .video, position: data.position) else { throw MlKitPluginError.initCameraError }
+            let device = try CameraUtil.resolve(data)
             if camera?.uniqueID == device.uniqueID { return device }
             let input = try AVCaptureDeviceInput(device: device)
             let previous = session.inputs
@@ -300,6 +298,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
     /// Applies autofocus and exposure modes at the recognition-area center.
     func focus(locked: Bool) throws {
         try withCamera(message: locked ? "Failed to lock camera focus" : "Failed to restore continuous camera focus") { camera in
+            guard camera.supportsPointFocus else { return }
             let dimensions = receiver?.latestSize ?? CGSize(width: 720, height: 1280)
             let geometry = CameraFrameGeometry(source: dimensions, viewport: viewport)
             var point = geometry.normalizedPoint(CGPoint(x: (1 + crop.offsetX) / 2, y: (1 + crop.offsetY) / 2))
@@ -310,7 +309,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
             case .landscapeLeft: point = CGPoint(x: 1 - point.x, y: 1 - point.y)
             default: break
             }
-            if camera.isFocusPointOfInterestSupported { camera.focusPointOfInterest = point }
+            camera.focusPointOfInterest = point
             if camera.isExposurePointOfInterestSupported { camera.exposurePointOfInterest = point }
             let focus: AVCaptureDevice.FocusMode = locked ? .autoFocus : .continuousAutoFocus
             let exposure: AVCaptureDevice.ExposureMode = locked ? .autoExpose : .continuousAutoExposure

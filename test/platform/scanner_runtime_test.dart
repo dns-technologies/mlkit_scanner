@@ -67,7 +67,10 @@ void main() => group('$ScannerRuntime', () {
 
     test('capture uses the latest layout measured while retaining the outgoing preview', () async {
       final incoming = h.controller();
-      final outgoing = BarcodeScannerController(retainPreview: () async => incoming.updateGeometry(const Size(480, 640)));
+      final outgoing = BarcodeScannerController(
+        configuration: testConfiguration,
+        retainPreview: () async => incoming.updateGeometry(const Size(480, 640)),
+      );
       h.controllers.add(outgoing);
       outgoing.initialize();
       await outgoing.capture();
@@ -97,9 +100,9 @@ void main() => group('$ScannerRuntime', () {
       await controller.capture();
       h.calls.clear();
 
-      controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 2));
+      controller.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 2));
       final first = controller.focus(locked: true);
-      controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 3, torchEnabled: true));
+      controller.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 3, torchEnabled: true));
       final last = controller.focus(locked: false);
       await Future.wait([first, last]);
 
@@ -114,7 +117,7 @@ void main() => group('$ScannerRuntime', () {
       await a.capture();
       h.calls.clear();
 
-      a.applyConfiguration(const ScannerConfiguration(zoomRatio: 2));
+      a.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 2));
       final focus = a.focus(locked: true);
       await b.capture();
       await focus;
@@ -370,9 +373,10 @@ void main() => group('$ScannerRuntime', () {
       final errors = <Object>[];
       late final BarcodeScannerController controller;
       controller = BarcodeScannerController(
+        configuration: testConfiguration,
         onError: (error, stack) {
           errors.add(error);
-          controller.applyConfiguration(const ScannerConfiguration(zoomRatio: 3));
+          controller.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 3));
         },
       );
       h.controllers.add(controller);
@@ -397,6 +401,7 @@ void main() => group('$ScannerRuntime', () {
       final errors = <Object>[];
       late final BarcodeScannerController controller;
       controller = BarcodeScannerController(
+        configuration: testConfiguration,
         onError: (error, stack) {
           errors.add(error);
           controller.dispose();
@@ -496,7 +501,7 @@ void main() => group('$ScannerRuntime', () {
       addTearDown(() {
         if (!frame.isCompleted) frame.complete();
       });
-      final controller = BarcodeScannerController(retainPreview: () => frame.future);
+      final controller = BarcodeScannerController(configuration: testConfiguration, retainPreview: () => frame.future);
       h.controllers.add(controller);
       controller.initialize();
       await controller.capture();
@@ -710,7 +715,7 @@ void main() => group('$ScannerRuntime', () {
 
     test('disposing the incoming owner during frame retention preserves the current capture', () async {
       final incoming = h.controller();
-      final current = BarcodeScannerController(retainPreview: () async => incoming.dispose());
+      final current = BarcodeScannerController(configuration: testConfiguration, retainPreview: () async => incoming.dispose());
       h.controllers.add(current);
       current.initialize();
       await current.capture();
@@ -726,7 +731,8 @@ void main() => group('$ScannerRuntime', () {
     test('invalid settings during frame retention prevent the incoming capture from taking ownership', () async {
       final incoming = h.controller();
       final current = BarcodeScannerController(
-        retainPreview: () async => incoming.applyConfiguration(const ScannerConfiguration(zoomRatio: 0)),
+        configuration: testConfiguration,
+        retainPreview: () async => incoming.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 0)),
       );
       h.controllers.add(current);
       current.initialize();
@@ -748,6 +754,7 @@ void main() => group('$ScannerRuntime', () {
       late Future<void> lastCapture;
       var requested = false;
       final a = BarcodeScannerController(
+        configuration: testConfiguration,
         retainPreview: () {
           if (requested) return Future.value();
           requested = true;
@@ -913,8 +920,8 @@ void main() => group('$ScannerRuntime', () {
     test('a later frame copy cannot finish an earlier handoff out of order', () async {
       final first = Completer<void>();
       final second = Completer<void>();
-      final a = BarcodeScannerController(retainPreview: () => first.future);
-      final b = BarcodeScannerController(retainPreview: () => second.future);
+      final a = BarcodeScannerController(configuration: testConfiguration, retainPreview: () => first.future);
+      final b = BarcodeScannerController(configuration: testConfiguration, retainPreview: () => second.future);
       h.controllers.addAll([a, b]);
       a.initialize();
       b.initialize();
@@ -933,7 +940,7 @@ void main() => group('$ScannerRuntime', () {
 
     test('successive handoffs wait for the original paused frame copy', () async {
       final frame = Completer<void>();
-      final a = BarcodeScannerController(retainPreview: () => frame.future);
+      final a = BarcodeScannerController(configuration: testConfiguration, retainPreview: () => frame.future);
       h.controllers.add(a);
       a.initialize();
       final b = h.controller();
@@ -1135,7 +1142,7 @@ void main() => group('$ScannerRuntime', () {
         addTearDown(() {
           if (!frame.isCompleted) frame.complete();
         });
-        final a = BarcodeScannerController(retainPreview: () => frame.future);
+        final a = BarcodeScannerController(configuration: testConfiguration, retainPreview: () => frame.future);
         h.controllers.add(a);
         a.initialize();
         await h.runtime.capture(a);
@@ -1271,7 +1278,7 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('released capture expires even with registered hidden widgets', (tester) async {
-      final controller = BarcodeScannerController();
+      final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
@@ -1296,7 +1303,7 @@ void main() => group('$ScannerRuntime', () {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = const Duration(milliseconds: 500);
-      final controller = BarcodeScannerController();
+      final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
@@ -1318,7 +1325,7 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('resuming before pause expiry keeps the same capture', (tester) async {
-      final controller = BarcodeScannerController();
+      final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
@@ -1338,8 +1345,8 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('a new unpaused owner cancels the previous owners pause timeout', (tester) async {
-      final a = BarcodeScannerController();
-      final b = BarcodeScannerController();
+      final a = BarcodeScannerController(configuration: testConfiguration);
+      final b = BarcodeScannerController(configuration: testConfiguration);
       a.initialize();
       b.initialize();
       final first = runtime.capture(a);
@@ -1369,7 +1376,7 @@ void main() => group('$ScannerRuntime', () {
         }
         return null;
       };
-      final controller = BarcodeScannerController();
+      final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
@@ -1388,7 +1395,7 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('resuming then pausing during disposal does not restart a cold camera', (tester) async {
-      final controller = BarcodeScannerController();
+      final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final first = runtime.capture(controller);
       await tester.pump();
@@ -1423,7 +1430,7 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('removing the active widget starts the disposal timer', (tester) async {
-      final controller = BarcodeScannerController();
+      final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
@@ -1442,7 +1449,7 @@ void main() => group('$ScannerRuntime', () {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = const Duration(seconds: 1);
-      final controller = BarcodeScannerController();
+      final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
@@ -1463,7 +1470,7 @@ void main() => group('$ScannerRuntime', () {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = Duration.zero;
-      final controller = BarcodeScannerController();
+      final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
@@ -1477,8 +1484,8 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('registration without capture does not extend the grace period', (tester) async {
-      final a = BarcodeScannerController();
-      final b = BarcodeScannerController();
+      final a = BarcodeScannerController(configuration: testConfiguration);
+      final b = BarcodeScannerController(configuration: testConfiguration);
       a.initialize();
       final capture = runtime.capture(a);
       await tester.pump();
@@ -1494,8 +1501,8 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('new active capture cancels expiry and its release starts a fresh deadline', (tester) async {
-      final a = BarcodeScannerController();
-      final b = BarcodeScannerController();
+      final a = BarcodeScannerController(configuration: testConfiguration);
+      final b = BarcodeScannerController(configuration: testConfiguration);
       a.initialize();
       b.initialize();
       final first = runtime.capture(a);
@@ -1522,8 +1529,8 @@ void main() => group('$ScannerRuntime', () {
 
     testWidgets('capture during snapshot disposal waits and cannot revive the old preview', (tester) async {
       final retention = Completer<void>();
-      final a = BarcodeScannerController(retainPreview: () => retention.future);
-      final b = BarcodeScannerController();
+      final a = BarcodeScannerController(configuration: testConfiguration, retainPreview: () => retention.future);
+      final b = BarcodeScannerController(configuration: testConfiguration);
       a.initialize();
       b.initialize();
       final first = runtime.capture(a);
@@ -1559,8 +1566,8 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('capture handoff does not pause hardware', (tester) async {
-      final a = BarcodeScannerController();
-      final b = BarcodeScannerController();
+      final a = BarcodeScannerController(configuration: testConfiguration);
+      final b = BarcodeScannerController(configuration: testConfiguration);
       a.initialize();
       b.initialize();
       a.updateGeometry(const Size(400, 400));
@@ -1579,7 +1586,7 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('local registration can proceed during release while capture waits', (tester) async {
-      final a = BarcodeScannerController();
+      final a = BarcodeScannerController(configuration: testConfiguration);
       a.initialize();
       final capture = runtime.capture(a);
       await tester.pump();
@@ -1595,7 +1602,7 @@ void main() => group('$ScannerRuntime', () {
       };
       await tester.pump(const Duration(milliseconds: 300));
       calls.clear();
-      final b = BarcodeScannerController();
+      final b = BarcodeScannerController(configuration: testConfiguration);
       b.initialize();
       final replacement = runtime.capture(b);
       await tester.pump();
@@ -1610,8 +1617,8 @@ void main() => group('$ScannerRuntime', () {
     });
 
     testWidgets('registration from preview withdrawal waits for the published disposal barrier', (tester) async {
-      final a = BarcodeScannerController();
-      final b = BarcodeScannerController();
+      final a = BarcodeScannerController(configuration: testConfiguration);
+      final b = BarcodeScannerController(configuration: testConfiguration);
       a.initialize();
       final capture = runtime.capture(a);
       await tester.pump();
@@ -1710,7 +1717,7 @@ void main() => group('$ScannerRuntime', () {
       h.handler = null;
       final runtime = ScannerRuntime(MlKitChannel());
       addTearDown(runtime.dispose);
-      final b = BarcodeScannerController();
+      final b = BarcodeScannerController(configuration: testConfiguration);
       addTearDown(b.dispose);
       b.initialize(runtime: runtime);
       await b.capture();
