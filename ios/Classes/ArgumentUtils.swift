@@ -13,17 +13,9 @@ enum ArgumentUtils {
 
 /// Typed access to codec arguments without coercing strings or Boolean values to numbers.
 extension Dictionary where Key == String, Value == Any {
-    /// Reads an optional nested map, treating codec null as absent.
-    func optionalMap(_ key: String) throws -> [String: Any]? {
-        guard let value = self[key], !(value is NSNull) else { return nil }
-        guard let values = value as? [String: Any] else { throw MlKitPluginError.invalidArguments }
-        return values
-    }
-
     /// Requires a nested map under the requested channel key.
     func requireMap(_ key: String) throws -> [String: Any] {
-        guard let values = try optionalMap(key) else { throw MlKitPluginError.invalidArguments }
-        return values
+        try ArgumentUtils.requireMap(self[key])
     }
 
     /// Requires a Boolean while rejecting numeric zero and one values.
@@ -31,12 +23,6 @@ extension Dictionary where Key == String, Value == Any {
         guard let number = self[key] as? NSNumber,
               CFGetTypeID(number) == CFBooleanGetTypeID() else { throw MlKitPluginError.invalidArguments }
         return number.boolValue
-    }
-
-    /// Reads an optional finite number, treating codec null as absent.
-    func optionalFiniteDouble(_ key: String) throws -> Double? {
-        guard let value = self[key], !(value is NSNull) else { return nil }
-        return try requireNumber(value).doubleValue
     }
 
     /// Requires a finite number without imposing application-specific ranges.

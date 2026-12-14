@@ -21,6 +21,146 @@ void main() => group('$BarcodeScanner', () {
     Widget app(Widget child) => MaterialApp(home: Scaffold(body: child));
     Widget scanner({Key? key, ValueChanged<Object>? error}) => BarcodeScanner(camera: testCamera, key: key, onScan: (_) {}, onError: error);
 
+    testWidgets('each capture sends complete settings including defaults after a custom frame rate', (tester) async {
+      Map settings() => h.calls.lastWhere((call) => call.method == 'capture').arguments['configuration'] as Map;
+      await tester.pumpWidget(app(BarcodeScanner(camera: testCamera, onScan: (_) {})));
+      await tester.pump();
+      expect(settings(), testConfiguration.toCaptureArguments());
+      await tester.pumpWidget(app(BarcodeScanner(camera: testCamera, fps: 24, onScan: (_) {})));
+      await tester.pump();
+      expect(settings(), testConfiguration.copyWith(fps: 24).toCaptureArguments());
+      await tester.pumpWidget(app(BarcodeScanner(camera: testCamera, onScan: (_) {})));
+      await tester.pump();
+      expect(settings(), testConfiguration.toCaptureArguments());
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(MLKitUtils.cameraShutdownDelay);
+    });
+
+    testWidgets('without preview or recognition the camera waits, stops and keeps its resources until release', (tester) async {
+      final results = <String?>[];
+      Widget page({bool scan = false, bool preview = false, int fps = 30}) => app(
+        BarcodeScanner(
+          camera: testCamera,
+          previewEnabled: preview,
+          scanning: scan,
+          fps: fps,
+          onScan: (barcode) => results.add(barcode.rawValue),
+        ),
+      );
+
+      await tester.pumpWidget(page());
+      await tester.pump();
+      expect(h.calls, isEmpty);
+      await tester.pumpWidget(page(scan: true));
+      await tester.pump();
+      expect(h.methods, ['capture']);
+      final view = h.leases.keys.single;
+      final oldCapture = h.leases[view]!;
+      final oldScan = h.scans[oldCapture]!;
+      h.calls.clear();
+
+      await tester.pumpWidget(page());
+      await tester.pump();
+      await tester.pump(MLKitUtils.cameraShutdownDelay * 2);
+      await tester.tap(find.byType(ScannerOverlay));
+      await tester.pumpWidget(page(fps: 15));
+      await tester.pump();
+      expect(h.methods, ['pauseCameraMethod']);
+      await tester.pumpWidget(page(scan: true, fps: 15));
+      await tester.pump();
+      expect(h.methods, ['pauseCameraMethod', 'capture']);
+      expect(h.calls.last.arguments['configuration']['fps'], 15);
+      await h.event(view, 'stale', captureId: oldCapture, subscriptionId: oldScan);
+      await h.event(view, 'fresh');
+      expect(results, ['fresh']);
+
+      h.calls.clear();
+      await tester.pumpWidget(page(preview: true));
+      await tester.pump();
+      expect(h.methods, isNot(contains('pauseCameraMethod')));
+      h.calls.clear();
+      await tester.pumpWidget(page());
+      await tester.pump();
+      expect(h.methods, containsAll(['pauseCameraMethod', 'unsubscribePreview']));
+      expect(h.methods, isNot(contains('capture')));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(MLKitUtils.cameraShutdownDelay);
+      expect(h.methods, containsAllInOrder(['release', 'disposeScanner']));
+    });
+
+    testWidgets('analysis-only camera stays stopped when manual pause ends with scanning disabled', (tester) async {
+      Widget page({bool paused = false, bool scanning = true}) =>
+          app(BarcodeScanner(camera: testCamera, previewEnabled: false, cameraPaused: paused, scanning: scanning, onScan: (_) {}));
+
+      await tester.pumpWidget(page(paused: true));
+      await tester.pump();
+      expect(h.calls, isEmpty);
+      await tester.pumpWidget(page());
+      await tester.pump();
+      expect(h.methods, ['capture']);
+
+      await tester.pumpWidget(page(paused: true));
+      await tester.pump();
+      await tester.pump(MLKitUtils.cameraShutdownDelay * 2);
+      expect(h.methods, ['capture', 'pauseCameraMethod']);
+      expect(find.byType(RawImage), findsNothing);
+      await tester.pumpWidget(page(scanning: false));
+      await tester.pump();
+      expect(h.methods, ['capture', 'pauseCameraMethod']);
+
+      await tester.pumpWidget(page());
+      await tester.pump();
+      expect(h.methods, ['capture', 'pauseCameraMethod', 'capture']);
+      expect(h.calls.last.arguments['subscriptionId'], isNotNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(MLKitUtils.cameraShutdownDelay);
+    });
+
+    testWidgets('analysis without preview keeps the visor, focus and recognition through stream changes', (tester) async {
+      final results = <String?>[];
+      Widget page(bool preview, {int fps = 30, CameraResolution resolution = CameraResolution.hd}) => app(
+        BarcodeScanner(
+          camera: testCamera,
+          scanning: true,
+          fps: fps,
+          resolution: resolution,
+          previewEnabled: preview,
+          onScan: (barcode) => results.add(barcode.rawValue),
+        ),
+      );
+      Map settings() => h.calls.lastWhere((call) => call.method == 'capture').arguments['configuration'] as Map;
+      await tester.pumpWidget(page(false, fps: 15, resolution: CameraResolution.sd));
+      await tester.pump();
+      expect(find.byType(CameraPreview), findsNothing);
+      expect(blackPlaceholder, findsOneWidget);
+      expect(find.byType(ScannerVisor), findsOneWidget);
+      expect(h.methods, isNot(contains('subscribePreview')));
+      expect(settings()['fps'], 15);
+      expect(settings()['resolution'], {'width': 640, 'height': 480});
+      expect(settings()['previewEnabled'], isFalse);
+      await tester.tap(find.byType(ScannerOverlay));
+      await tester.pump();
+      expect(h.methods, contains('focus'));
+      await h.event(h.leases.keys.single, 'first');
+      await tester.pump();
+      await tester.pumpWidget(page(true, fps: 15, resolution: CameraResolution.sd));
+      await tester.pump();
+      expect(find.byType(CameraPreview), findsOneWidget);
+      expect(h.methods, contains('subscribePreview'));
+      expect(settings()['previewEnabled'], isTrue);
+      await tester.pumpWidget(page(false));
+      await tester.pump();
+      expect(h.methods, contains('unsubscribePreview'));
+      expect(settings()['fps'], 30);
+      expect(settings()['resolution'], {'width': 1280, 'height': 720});
+      await h.event(h.leases.keys.single, 'second');
+      await tester.pump();
+      expect(results, ['first', 'second']);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(MLKitUtils.cameraShutdownDelay);
+      expect(h.methods, contains('disposeScanner'));
+    });
+
     testWidgets('a custom mask fills the preview without affecting the visor or focus gestures', (tester) async {
       const crop = CropRect(scaleWidth: .5, scaleHeight: .5, offsetX: .25);
       const maskKey = ValueKey('custom-mask');
@@ -775,8 +915,8 @@ void main() => group('$BarcodeScanner', () {
       expect(harness.methods, contains('capture'));
       await tester.pumpWidget(page(paused: true, zoom: 3, scanning: true, delay: 50));
       await tester.pump();
-      expect(harness.methods, contains('cancelScan'));
-      expect(harness.methods, isNot(contains('pauseCameraMethod')));
+      expect(harness.methods, contains('pauseCameraMethod'));
+      expect(harness.methods, contains('unsubscribePreview'));
       expect(harness.methods, isNot(contains('release')));
       expect(harness.methods, isNot(contains('disposeScanner')));
       await close(tester);
@@ -1165,7 +1305,7 @@ void main() => group('$BarcodeScanner', () {
         return args['configuration'] as Map;
       }
 
-      expect(captureSettings()['camera'], {'position': 1, 'id': '2', 'type': 6});
+      expect(captureSettings()['camera'], {'position': 1, 'id': '2', 'type': 6, 'isLogical': false});
       harness.calls.clear();
       await tester.pumpWidget(page(camera: Camera.fromJson(rear.toJson())));
       await tester.pump();
@@ -1176,7 +1316,7 @@ void main() => group('$BarcodeScanner', () {
       harness.calls.clear();
       await tester.pumpWidget(page(camera: const Camera(position: CameraPosition.front, id: '1')));
       await tester.pump();
-      expect(captureSettings()['camera'], {'position': 2, 'id': '1', 'type': 6});
+      expect(captureSettings()['camera'], {'position': 2, 'id': '1', 'type': 6, 'isLogical': false});
       harness.calls.clear();
       await tester.pumpWidget(page());
       await tester.pump();
@@ -1818,10 +1958,11 @@ void main() => group('$BarcodeScanner', () {
     setUp(() => harness = RuntimeHarness());
     tearDown(() => harness.dispose());
 
-    Widget page({bool paused = false, bool scanning = true, double zoom = 2, bool flash = true}) => MaterialApp(
+    Widget page({bool paused = false, bool scanning = true, bool preview = true, double zoom = 2, bool flash = true}) => MaterialApp(
       home: BarcodeScanner(
         camera: testCamera,
         cameraPaused: paused,
+        previewEnabled: preview,
         scanning: scanning,
         zoomRatio: zoom,
         flashEnabled: flash,
@@ -1845,7 +1986,7 @@ void main() => group('$BarcodeScanner', () {
       await harness.dispose();
     }
 
-    testWidgets('paused page takes the warm camera back before resuming after navigation', (tester) async {
+    testWidgets('returning to a paused page keeps its image without requesting frames before resume', (tester) async {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = const Duration(seconds: 1);
@@ -1891,9 +2032,7 @@ void main() => group('$BarcodeScanner', () {
       await tester.pump(const Duration(milliseconds: 600));
       await tester.pump();
       expect(harness.methods, isNot(contains('pauseCameraMethod')));
-      final capture = harness.calls.singleWhere((call) => call.method == 'capture');
-      expect((capture.arguments as Map)['captureId'], harness.leases[firstView]);
-      expect((capture.arguments as Map)['configuration'], containsPair('zoomRatio', 3.0));
+      expect(harness.methods, isNot(contains('capture')));
       expect(harness.methods, isNot(contains('startScan')));
       expect(blackPlaceholder, findsNothing);
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(pausedImage));
@@ -1904,8 +2043,10 @@ void main() => group('$BarcodeScanner', () {
 
       updatePage(() => paused = false);
       await tester.pump();
-      expect(harness.methods, ['startScan']);
-      expect(harness.leases[firstView], returnedLease);
+      final capture = harness.calls.singleWhere((call) => call.method == 'capture');
+      expect(capture.arguments['configuration'], containsPair('zoomRatio', 3.0));
+      expect(harness.leases[firstView], isNot(returnedLease));
+      await showPreview(tester);
       expect(tester.widget<Texture>(find.byType(Texture)).freeze, isFalse);
       expect(blackPlaceholder, findsNothing);
       await harness.event(firstView, 'resumed result');
@@ -1913,33 +2054,73 @@ void main() => group('$BarcodeScanner', () {
       await close(tester);
     });
 
-    testWidgets('manual pause freezes the texture and resumes without camera startup', (tester) async {
+    for (final scanning in [false, true]) {
+      testWidgets('disabling preview discards the frame and waits for fresh pixels on return (scanning $scanning)', (tester) async {
+        await tester.pumpWidget(page(scanning: scanning));
+        await tester.pump();
+        await showPreview(tester);
+        final old = harness.previewId;
+        harness.calls.clear();
+
+        await tester.pumpWidget(page(scanning: scanning, preview: false));
+        await tester.pump();
+        expect(find.byType(Texture), findsNothing);
+        expect(find.byType(RawImage), findsNothing);
+        if (!scanning) {
+          expect(harness.calls.first.arguments, containsPair('retainPreview', false));
+        } else {
+          expect(harness.methods, isNot(contains('pauseCameraMethod')));
+        }
+
+        await tester.pumpWidget(page(scanning: scanning));
+        await tester.pump();
+        expect(harness.previewId, isNot(old));
+        await harness.send(
+          MethodCall('onPreviewState', {
+            'subscriptionId': old,
+            'description': {'textureId': 77, 'width': 1280, 'height': 720, 'rotationDegrees': 90, 'mirrored': false, 'state': 'streaming'},
+          }),
+        );
+        await tester.pump();
+        expect(blackPlaceholder, findsOneWidget);
+        expect(find.byType(Texture), findsNothing);
+        expect(find.byType(RawImage), findsNothing);
+        await showPreview(tester);
+        expect(find.byType(Texture), findsOneWidget);
+        await close(tester);
+      });
+    }
+
+    testWidgets('manual pause keeps a snapshot and resumes on the same native texture', (tester) async {
       await tester.pumpWidget(page());
       await tester.pump();
       await showPreview(tester);
-      final textureElement = tester.element(find.byType(Texture));
+      final subscription = harness.previewId;
       harness.calls.clear();
 
       await tester.pumpWidget(page(paused: true));
       await tester.pump();
       expect(find.byType(RawImage), findsOneWidget);
-      expect(harness.methods, ['cancelScan']);
+      expect(harness.methods, ['pauseCameraMethod', 'unsubscribePreview']);
+      expect(harness.calls.first.arguments, containsPair('retainPreview', true));
       expect(blackPlaceholder, findsNothing);
       await showPreview(tester);
       expect(find.byType(RawImage), findsOneWidget);
 
       await tester.pumpWidget(page());
       await tester.pump();
+      expect(harness.previewId, isNot(subscription));
+      expect(find.byType(RawImage), findsOneWidget);
+      await showPreview(tester);
       final texture = tester.widget<Texture>(find.byType(Texture));
       expect(texture.freeze, isFalse);
       expect(texture.textureId, 77);
-      expect(identical(tester.element(find.byType(Texture)), textureElement), isTrue);
-      expect(harness.methods, ['cancelScan', 'startScan']);
+      expect(harness.methods, ['pauseCameraMethod', 'unsubscribePreview', 'subscribePreview', 'capture']);
       expect(blackPlaceholder, findsNothing);
       await close(tester);
     });
 
-    testWidgets('expired manual pause keeps its image while resume waits for disposal and fresh frames', (tester) async {
+    testWidgets('long manual pause keeps its image until a fresh frame is available without disposal', (tester) async {
       await tester.pumpWidget(page());
       await tester.pump();
       await showPreview(tester);
@@ -1947,27 +2128,22 @@ void main() => group('$BarcodeScanner', () {
       await tester.pump();
       final image = tester.widget<RawImage>(find.byType(RawImage)).image;
       expect(image, isNotNull);
-      final disposal = Completer<void>();
       final activation = Completer<void>();
       harness.handler = (call) async {
-        if (call.method == 'disposeScanner') await disposal.future;
+        if (call.method == 'subscribePreview') return {'description': null};
         if (call.method == 'capture') await activation.future;
         return null;
       };
       harness.calls.clear();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(minutes: 10));
       await tester.pump();
-      expect(harness.methods, contains('disposeScanner'));
+      expect(harness.calls, isEmpty);
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(image));
       await tester.pumpWidget(page(paused: true, zoom: 4, flash: false));
       expect(harness.methods, isNot(contains('capture')));
       await tester.pumpWidget(page(zoom: 4, flash: false));
       await tester.pump();
-      expect(harness.methods, isNot(contains('capture')));
-      expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(image));
-
-      disposal.complete();
-      await tester.pump();
+      expect(harness.methods, ['subscribePreview', 'capture']);
       final resume = harness.calls.singleWhere((call) => call.method == 'capture');
       expect((resume.arguments as Map)['configuration'], allOf(containsPair('zoomRatio', 4.0), containsPair('torchEnabled', false)));
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(image));
@@ -2000,9 +2176,7 @@ void main() => group('$BarcodeScanner', () {
 
       await tester.pumpWidget(page(paused: true, zoom: 3, flash: false));
       await tester.pump();
-      expect(harness.methods, ['updateCameraSettings']);
-      expect(harness.calls.first.arguments, containsPair('zoomRatio', 3.0));
-      expect(harness.calls.single.arguments, containsPair('torchEnabled', false));
+      expect(harness.calls, isEmpty);
       expect(harness.leases.values.single, lease);
       await showPreview(tester);
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, same(pausedImage));
@@ -2011,14 +2185,17 @@ void main() => group('$BarcodeScanner', () {
 
       await tester.pumpWidget(page(zoom: 3, flash: false));
       await tester.pump();
+      expect(harness.calls.last.arguments['configuration'], containsPair('zoomRatio', 3.0));
+      expect(harness.calls.last.arguments['configuration'], containsPair('torchEnabled', false));
+      await showPreview(tester);
       expect(find.byType(RawImage), findsNothing);
       expect(tester.widget<Texture>(find.byType(Texture)).freeze, isFalse);
-      expect(harness.methods, ['startScan']);
-      expect(harness.leases.values.single, lease);
+      expect(harness.methods, ['subscribePreview', 'capture']);
+      expect(harness.leases.values.single, isNot(lease));
       await close(tester);
     });
 
-    testWidgets('pause without recognition still freezes preview without native controls', (tester) async {
+    testWidgets('pause without recognition also stops preview frames', (tester) async {
       await tester.pumpWidget(page(scanning: false));
       await tester.pump();
       await showPreview(tester);
@@ -2028,12 +2205,13 @@ void main() => group('$BarcodeScanner', () {
       expect(find.byType(RawImage), findsOneWidget);
       await tester.pumpWidget(page(scanning: false));
       await tester.pump();
+      await showPreview(tester);
       expect(tester.widget<Texture>(find.byType(Texture)).freeze, isFalse);
-      expect(harness.calls, isEmpty);
+      expect(harness.methods, ['pauseCameraMethod', 'unsubscribePreview', 'subscribePreview', 'capture']);
       await close(tester);
     });
 
-    testWidgets('backgrounding a manually paused scanner still stops the camera', (tester) async {
+    testWidgets('backgrounding a paused scanner releases ownership without stopping twice', (tester) async {
       await tester.pumpWidget(page());
       await tester.pump();
       await tester.pumpWidget(page(paused: true));
@@ -2041,7 +2219,7 @@ void main() => group('$BarcodeScanner', () {
       harness.calls.clear();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
-      expect(harness.methods, contains('pauseCameraMethod'));
+      expect(harness.methods, isNot(contains('pauseCameraMethod')));
       expect(harness.methods, contains('release'));
       harness.calls.clear();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -2053,7 +2231,7 @@ void main() => group('$BarcodeScanner', () {
       await close(tester);
     });
 
-    testWidgets('pausing during camera startup does not release or restart it', (tester) async {
+    testWidgets('pausing before the first frame keeps a black cover and stops the stream', (tester) async {
       final start = Completer<void>();
       harness.handler = (call) async {
         if (call.method == 'capture') await start.future;
@@ -2067,13 +2245,14 @@ void main() => group('$BarcodeScanner', () {
       await tester.pump();
       await showPreview(tester);
       await tester.pump();
-      expect(find.byType(RawImage), findsOneWidget);
+      expect(find.byType(RawImage), findsNothing);
+      expect(blackPlaceholder, findsOneWidget);
+      expect(harness.methods, contains('pauseCameraMethod'));
       expect(harness.methods, isNot(contains('startScan')));
       expect(harness.methods, isNot(contains('release')));
       await tester.pumpWidget(page());
       await tester.pump();
-      expect(harness.methods.where((method) => method == 'capture'), hasLength(1));
-      expect(harness.methods, contains('capture'));
+      expect(harness.methods.where((method) => method == 'capture'), hasLength(2));
       await close(tester);
     });
   });
@@ -2207,7 +2386,7 @@ void main() => group('$BarcodeScanner', () {
       await close(tester);
     });
 
-    testWidgets('short pause retains focus feedback and permits focus on the captured camera', (tester) async {
+    testWidgets('pause disables focus gestures until camera resume', (tester) async {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = const Duration(seconds: 1);
@@ -2217,15 +2396,15 @@ void main() => group('$BarcodeScanner', () {
       await tester.pump(const Duration(milliseconds: 500));
       updateScanner(() => cameraPaused = true);
       await tester.pump();
-      expect(painting(tester), paints..translate());
+      expect(tester.widget<ScannerOverlay>(overlay).focusEnabled, isFalse);
       final focusCalls = harness.methods.where((method) => method == 'focus').length;
       await tester.tap(overlay);
       await tester.pump();
-      expect(harness.methods.where((method) => method == 'focus'), hasLength(focusCalls + 1));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(painting(tester), paints..circle(color: Colors.white));
+      expect(harness.methods.where((method) => method == 'focus'), hasLength(focusCalls));
       updateScanner(() => cameraPaused = false);
       await tester.pump();
+      await tester.pump();
+      expect(tester.widget<ScannerOverlay>(overlay).focusEnabled, isTrue);
       await tester.tap(overlay);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));

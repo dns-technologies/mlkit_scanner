@@ -24,12 +24,12 @@ class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
     private let stateLock = NSLock()
     /// Core Image context reused to crop submitted frames.
     private let imageContext = CIContext()
-    /// Optional recognition rectangle in normalized preview coordinates.
-    private var cropRect: CropRect?
+    /// Recognition rectangle in normalized preview coordinates.
+    private var cropRect: CropRect
     /// Current result subscription, also the source of eligible frames.
     private var subscription: ScanResultSubscription?
 
-    init(delay: Int, cropRect: CropRect?, barcodeFormats: Int = 0) {
+    init(delay: Int, cropRect: CropRect, barcodeFormats: Int) {
         self.barcodeFormats = barcodeFormats
         let formats: BarcodeFormat = barcodeFormats == 0 ? .all : BarcodeFormat(rawValue: barcodeFormats)
         scanner = BarcodeScanner.barcodeScanner(options: BarcodeScannerOptions(formats: formats))

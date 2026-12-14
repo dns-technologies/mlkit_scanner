@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Build
 import android.os.Looper
 import android.util.Log
+import android.util.Range
 import android.util.Rational
 import android.util.Size
 import android.view.Display
@@ -25,9 +26,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
-import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -43,6 +42,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 
@@ -51,7 +51,7 @@ import kotlinx.coroutines.Deferred
 @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
 internal class XCamera(
     context: Context,
-    producer: TextureRegistry.SurfaceProducer,
+    createProducer: () -> TextureRegistry.SurfaceProducer,
     publish: (CameraPreviewDescription?) -> Unit = {},
     /** Supported lens choices for an explicit capture request. */
     private val cameras: (ProcessCameraProvider) -> List<CameraTarget> = CameraCatalog::available,
@@ -68,7 +68,7 @@ internal class XCamera(
     /** System display source used to follow device rotation. */
     private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     /** Persistent Flutter texture output owned by this camera adapter. */
-    private val output = CameraTextureOutput(producer, mainExecutor) { onPreviewChanged(it) }
+    private val output = CameraTextureOutput(createProducer, mainExecutor) { onPreviewChanged(it) }
     override val disposal: Deferred<Unit>
         get() = output.disposal
 
@@ -81,7 +81,7 @@ internal class XCamera(
     /** The currently attached use cases, if any. */
     private val binding: Binding? get() = state as? Binding
     /** Latest preview viewport size, published to the analysis worker. */
-    @Volatile private var previewSize = Size(1, 1)
+    @Volatile private lateinit var previewSize: Size
     /** Completion shared by callers waiting for the current binding to open. */
     private var readiness = CompletableDeferred<Unit>()
     override val torchEnabled: Boolean?
@@ -101,7 +101,7 @@ internal class XCamera(
 
             override fun onDisplayChanged(id: Int) {
                 if (id != Display.DEFAULT_DISPLAY) return
-                binding?.updateRotation(rotation)
+                binding?.outputs?.updateRotation(rotation)
             }
         }
 
@@ -117,7 +117,7 @@ internal class XCamera(
             is Binding -> current.start
             else -> return
         }
-        detachBinding(Suspended(start))
+        if (start.stream.previewEnabled) detachBinding(Suspended(start))
     }
 
     /** Restarts a suspended binding without interrupting callers waiting for the camera to open. */
@@ -136,6 +136,7 @@ internal class XCamera(
         onAvailabilityChanged: OnCameraAvailabilityChanged,
         onError: OnError,
         selection: CameraSelection,
+        stream: CameraStreamOptions,
     ): Deferred<Unit> {
         val active = when (val current = state) {
             Disposed -> throw PluginError.CameraSessionDisposed
@@ -144,65 +145,44 @@ internal class XCamera(
             is Binding -> current.start
             is Suspended -> current.start
         }
-        if (active != null && active.selection == selection) return readiness
+        if (active != null && active.selection == selection) {
+            if (active.stream == stream) return readiness
+            if (active.stream.copy(previewEnabled = stream.previewEnabled) == stream &&
+                binding?.switchPreview(stream) == true
+            ) return readiness
+        }
         if (active != null) stopBinding(Idle())
-        return startBinding(Start(lifecycleOwner, analysisExecutor, onAvailabilityChanged, onError, selection), switching = active != null)
+        if (stream.previewEnabled) output.enable() else discardPreview()
+        return startBinding(Start(lifecycleOwner, analysisExecutor, onAvailabilityChanged, onError, selection, stream), switching = active != null)
     }
 
     /** Starts one SDK binding, preserving the original completion across surface loss. */
     private fun startBinding(start: Start, switching: Boolean = false): Deferred<Unit> {
         if (readiness.isCompleted) readiness = CompletableDeferred()
         val completion = readiness
+        val reusable = (state as? Idle)?.outputs
         val future = providerLoader()
         state = start
         future.addListener(
             {
                 if (state !== start) return@addListener
-                var attemptedPreview: Preview? = null
-                var attemptedAnalysis: ImageAnalysis? = null
+                var attempted: Outputs? = null
                 try {
                     val loaded = future.get()
-                    provider = loaded
-                    val target = CameraCatalog.resolve(start.selection, cameras(loaded))
-                    val physicalId = target.takeIf { it.physical }?.selection?.id
                     output.mirrored = start.mirrored
-                    val preview = createPreview(start, physicalId)
-                    attemptedPreview = preview
-                    val analysis =
-                        ImageAnalysis.Builder()
-                            .setTargetRotation(rotation)
-                            .setResolutionSelector(RESOLUTION)
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .apply {
-                                if (physicalId != null && Build.VERSION.SDK_INT >= 28) {
-                                    Camera2Interop.Extender(this).setPhysicalCameraId(physicalId)
-                                }
-                            }
-                            .build()
-                    attemptedAnalysis = analysis
-                    val group =
-                        UseCaseGroup.Builder()
-                            .setViewPort(
-                                // Keep the full sensor area in both outputs to avoid discarding source pixels.
-                                ViewPort.Builder(Rational(16, 9), Surface.ROTATION_0)
-                                    .setScaleType(ViewPort.FIT)
-                                    .build()
-                            )
-                            .addUseCase(preview)
-                            .addUseCase(analysis)
-                            .build()
-                    val camera =
-                        loaded.bindToLifecycle(
-                            start.owner,
-                            target.selector,
-                            group,
-                        )
+                    val outputs = reusable?.takeIf {
+                        provider === loaded && it.selection == start.selection && it.stream == start.stream
+                    } ?: Outputs(start.selection, start.stream, CameraCatalog.resolve(start.selection, cameras(loaded)))
+                    provider = loaded
+                    attempted = outputs
+                    outputs.updateRotation(rotation)
+                    outputs.preview?.setSurfaceProvider(output)
+                    val camera = loaded.bindToLifecycle(start.owner, outputs.target.selector, outputs.group)
                     if (state !== start) {
-                        loaded.unbind(preview, analysis)
-                        analysis.clearAnalyzer()
+                        outputs.unbind(loaded)
                         return@addListener
                     }
-                    val current = Binding(start, camera, preview, analysis, target.supportsPointFocus)
+                    val current = Binding(start, camera, outputs)
                     state = current
                     current.attach(switching)
                 } catch (error: Exception) {
@@ -213,9 +193,7 @@ internal class XCamera(
                         detachBinding(idle)
                     } else {
                         if (state === start) state = idle
-                        val cases = listOfNotNull(attemptedPreview, attemptedAnalysis)
-                        if (cases.isNotEmpty()) provider?.unbind(*cases.toTypedArray())
-                        attemptedAnalysis?.clearAnalyzer()
+                        attempted?.unbind(provider)
                     }
                     if (state === idle) {
                         completion.completeExceptionally(error)
@@ -228,13 +206,77 @@ internal class XCamera(
         return completion
     }
 
+    /** Configured use cases can be rebound after a stop without retaining the Activity or its observers. */
+    private inner class Outputs(
+        /** Lens or logical camera requested by the caller. */
+        val selection: CameraSelection,
+        /** Settings used when assembling the group, including whether a preview exists. */
+        val stream: CameraStreamOptions,
+        /** Device and lens resolved for this group. */
+        val target: CameraTarget,
+    ) {
+        /** First-frame notifications associated with this group's preview. */
+        val callback = FirstFrameCallback()
+        /** Use case for the visible camera image, absent on an analysis-only start. */
+        val preview: Preview?
+        /** Source of frames for barcode recognition. */
+        val analysis: ImageAnalysis
+        /** CameraX outputs with a shared viewport. */
+        val group: UseCaseGroup
+
+        init {
+            val physicalId = target.takeIf { it.physical }?.selection?.id
+            val resolution = resolutionSelector(stream)
+            val fps = closestFrameRate(stream.fps, target.frameRates)
+            preview = if (stream.previewEnabled) createPreview(callback, physicalId, resolution, fps) else null
+            analysis =
+                ImageAnalysis.Builder()
+                    .setTargetRotation(rotation)
+                    .setResolutionSelector(resolution)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .apply {
+                        val interop = Camera2Interop.Extender(this)
+                        if (fps != null) interop.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
+                        if (physicalId != null && Build.VERSION.SDK_INT >= 28) {
+                            interop.setPhysicalCameraId(physicalId)
+                        }
+                    }
+                    .build()
+            group =
+                UseCaseGroup.Builder()
+                    .setViewPort(
+                        // Keep the full sensor area in both outputs to avoid discarding source pixels.
+                        ViewPort.Builder(Rational(stream.width, stream.height), Surface.ROTATION_0)
+                            .setScaleType(ViewPort.FIT)
+                            .build()
+                    )
+                    .apply { if (preview != null) addUseCase(preview) }
+                    .addUseCase(analysis)
+                    .build()
+        }
+
+        /** Keeps both outputs aligned when the display rotated during a pause. */
+        fun updateRotation(rotation: Int) {
+            preview?.targetRotation = rotation
+            analysis.targetRotation = rotation
+        }
+
+        /** Releases the device and clears callbacks that belong to the previous capture. */
+        fun unbind(provider: ProcessCameraProvider?) {
+            callback.reset()
+            provider?.unbind(*group.useCases.toTypedArray())
+            analysis.clearAnalyzer()
+        }
+    }
+
     /** Creates a camera preview with frame-readiness notifications. */
-    private fun createPreview(start: Start, physicalId: String?): Preview {
+    private fun createPreview(callback: FirstFrameCallback, physicalId: String?, resolution: ResolutionSelector, fps: Range<Int>?): Preview {
         val builder =
-            Preview.Builder().setTargetRotation(rotation).setResolutionSelector(RESOLUTION)
-        val interop = Camera2Interop.Extender(builder).setSessionCaptureCallback(FirstFrameCallback(start))
+            Preview.Builder().setTargetRotation(rotation).setResolutionSelector(resolution)
+        val interop = Camera2Interop.Extender(builder).setSessionCaptureCallback(callback)
+        if (fps != null) interop.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
         if (physicalId != null && Build.VERSION.SDK_INT >= 28) interop.setPhysicalCameraId(physicalId)
-        return builder.build().also { it.setSurfaceProvider(output) }
+        return builder.build()
     }
 
     override fun setFrameReceiver(onFrame: OnCameraFrame?) {
@@ -274,8 +316,10 @@ internal class XCamera(
     /** Returns the active binding or reports an uninitialized scanner. */
     private fun requireBinding() = binding ?: throw PluginError.CameraIsNotInitialized
 
+    override fun discardPreview() = output.discard()
+
     override fun unbind() {
-        if (state !== Disposed) stopBinding(Idle())
+        if (state !== Disposed) stopBinding(Idle(binding?.outputs))
     }
 
     /** Stops the binding and cancels pending requests for camera readiness. */
@@ -312,7 +356,7 @@ internal class XCamera(
     private sealed interface BindingState
 
     /** Unbound camera that can accept a new start request. */
-    private class Idle : BindingState
+    private class Idle(val outputs: Outputs? = null) : BindingState
 
     /**
      * Camera binding suspended until a preview surface becomes available.
@@ -336,23 +380,28 @@ internal class XCamera(
         val onError: OnError,
         /** Lens retained across temporary surface loss. */
         val selection: CameraSelection,
+        /** Stream settings retained across temporary surface loss. */
+        var stream: CameraStreamOptions,
     ) : BindingState {
         /** Front preview coordinates run opposite to the analysis buffer's horizontal axis. */
         val mirrored: Boolean get() = selection.position == CameraSelection.FRONT
     }
 
-    /**
-     * Confirms the first frame of a preview stream by matching capture starts and completions.
-     *
-     * @property start Binding request whose frames are eligible for confirmation.
-     */
-    private inner class FirstFrameCallback(private val start: Start) : CameraCaptureSession.CaptureCallback() {
+    /** Confirms the first frame of a preview stream by matching capture starts and completions. */
+    private inner class FirstFrameCallback : CameraCaptureSession.CaptureCallback() {
         /** First-frame request being tracked on main. */
         private var tracking: CameraTextureOutput.FirstFrame? = null
         /** Camera2 session that started the candidate captures. */
         private var captureSession: CameraCaptureSession? = null
         /** Recent candidate frame numbers from that session, stored on main. */
         private val frames = mutableSetOf<Long>()
+
+        /** Releases the previous session even when it closed before its first result. */
+        fun reset() {
+            frames.clear()
+            captureSession = null
+            tracking = null
+        }
 
         override fun onCaptureStarted(
             session: CameraCaptureSession,
@@ -361,9 +410,9 @@ internal class XCamera(
             frameNumber: Long,
         ) {
             val firstFrame = output.awaitedFrame ?: return
-            if (binding?.start !== start) return
+            if (binding?.outputs?.callback !== this) return
             mainExecutor.execute {
-                if (binding?.start !== start || output.awaitedFrame !== firstFrame) return@execute
+                if (binding?.outputs?.callback !== this || output.awaitedFrame !== firstFrame) return@execute
                 if (tracking !== firstFrame || captureSession !== session) {
                     tracking = firstFrame
                     captureSession = session
@@ -381,17 +430,15 @@ internal class XCamera(
             result: TotalCaptureResult,
         ) {
             val firstFrame = output.awaitedFrame ?: return
-            if (binding?.start !== start) return
+            if (binding?.outputs?.callback !== this) return
             // Pass only the frame number so the main-thread queue does not retain Camera2 metadata.
             val frameNumber = result.frameNumber
             mainExecutor.execute {
-                if (binding?.start !== start || output.awaitedFrame !== firstFrame ||
+                if (binding?.outputs?.callback !== this || output.awaitedFrame !== firstFrame ||
                     tracking !== firstFrame || captureSession !== session ||
                     !frames.remove(frameNumber)
                 ) return@execute
-                frames.clear()
-                captureSession = null
-                tracking = null
+                reset()
                 binding?.confirmFirstFrame()
                 output.frameCaptured(firstFrame)
             }
@@ -404,19 +451,18 @@ internal class XCamera(
         val start: Start,
         /** CameraX camera used for readiness observation and device controls. */
         val camera: AndroidXCamera,
-        /** Preview use case connected to the persistent Flutter texture. */
-        private val preview: Preview,
-        /** Frame-analysis use case owned by this binding. */
-        private val analysis: ImageAnalysis,
-        /** Whether the selected lens accepts point focus requests. */
-        private val supportsPointFocus: Boolean,
+        /** Reusable outputs associated with this binding. */
+        val outputs: Outputs,
     ) : BindingState {
+        private val preview = outputs.preview
+        private val analysis = outputs.analysis
+        private val supportsPointFocus = outputs.target.supportsPointFocus
         /** Last delivered state used to suppress duplicate readiness notifications. */
         private var availability: CameraAvailability? = null
         /** Whether binding setup is complete and camera availability can be reported. */
         private var initialized = false
         /** CameraX can replay the previous lens's OPEN state before closing and reopening the device. */
-        private var awaitingFreshOpen = false
+        @Volatile private var awaitingFreshOpen = false
         /** Whether the attached device is open and ready for controls. */
         val isReady: Boolean get() = initialized && !awaitingFreshOpen && availability == CameraAvailability.Open
         /** Whether a confirmed closed device can use its default metering on the first capture. */
@@ -446,19 +492,30 @@ internal class XCamera(
             publishAvailability()
         }
 
+        /** Stops or resumes an existing preview without unbinding the camera or analysis use case. */
+        fun switchPreview(stream: CameraStreamOptions): Boolean {
+            if (preview == null || !isReady) return false
+            start.stream = stream
+            if (stream.previewEnabled) {
+                output.enable()
+                output.cameraAvailable(true)
+                preview.setSurfaceProvider(output)
+            } else {
+                preview.setSurfaceProvider(null)
+                outputs.callback.reset()
+                output.discard()
+            }
+            if (frameReceiver == null) setFrameReceiver(null)
+            return true
+        }
+
         /** Stops callbacks and releases only this binding's use cases before reporting closure. */
         fun detach() {
             camera.cameraInfo.cameraState.removeObserver(observer)
-            provider?.unbind(preview, analysis)
-            setFrameReceiver(null)
+            analyzer = null
+            outputs.unbind(provider)
             output.pause()
             start.onAvailability(CameraAvailability.Closed())
-        }
-
-        /** Keeps the preview and recognition frames in the same display orientation. */
-        fun updateRotation(rotation: Int) {
-            preview.targetRotation = rotation
-            analysis.targetRotation = rotation
         }
 
         /** Restores autofocus unless this device is known to have its initial metering settings. */
@@ -476,7 +533,9 @@ internal class XCamera(
         fun focus(resetDelayMs: Long, x: Float, y: Float): Deferred<Unit> {
             if (!supportsPointFocus) return CompletableDeferred(Unit)
             if (!x.isFinite() || !y.isFinite()) throw PluginError.InvalidArguments
-            val resolution = preview.resolutionInfo ?: throw PluginError.CameraIsNotInitialized
+            val source = if (start.stream.previewEnabled) preview ?: analysis else analysis
+            val resolution = (if (start.stream.previewEnabled) preview?.resolutionInfo else analysis.resolutionInfo)
+                ?: throw PluginError.CameraIsNotInitialized
             val crop = resolution.cropRect
             val degree = camera.cameraInfo.getSensorRotationDegrees(rotation)
             val point =
@@ -492,7 +551,7 @@ internal class XCamera(
                 SurfaceOrientedMeteringPointFactory(
                     resolution.resolution.width.toFloat(),
                     resolution.resolution.height.toFloat(),
-                    preview,
+                    source,
                 )
             val metering = factory.createPoint(crop.left + point.x, crop.top + point.y)
             val action =
@@ -511,12 +570,18 @@ internal class XCamera(
         /** Changes the repeating analysis target without replacing this camera binding. */
         fun setFrameReceiver(onFrame: OnCameraFrame?) {
             val previous = analyzer
-            val next = onFrame?.let { deliver ->
+            // Without a preview, analysis is the only repeating stream. Keep it active while
+            // controls await frames, including before recognition starts and during cooldowns.
+            val next = if (onFrame == null && (start.stream.previewEnabled || binding !== this)) null else
                 object : ImageAnalysis.Analyzer {
                     override fun analyze(image: androidx.camera.core.ImageProxy) {
                         var frame: XCameraFrame? = null
                         try {
                             if (binding !== this@Binding || analyzer !== this) return
+                            if (preview == null && awaitingFreshOpen) mainExecutor.execute {
+                                if (binding === this@Binding) confirmFirstFrame()
+                            }
+                            val deliver = onFrame ?: return
                             val size = previewSize
                             frame = XCameraFrame(image, nv21Converter, size.width, size.height, start.mirrored)
                             if (binding === this@Binding && analyzer === this) deliver(frame)
@@ -527,7 +592,6 @@ internal class XCamera(
                         }
                     }
                 }
-            }
             analyzer = next
             // With no analyzer, preview can continue without delivering images to the analysis worker.
             if (next != null) analysis.setAnalyzer(start.executor, next)
@@ -560,7 +624,7 @@ internal class XCamera(
                     )
                 )
             }
-            output.cameraAvailable(next == CameraAvailability.Open)
+            if (start.stream.previewEnabled) output.cameraAvailable(next == CameraAvailability.Open)
             if (initialized) publishAvailability()
         }
 
@@ -573,16 +637,20 @@ internal class XCamera(
     }
 
     companion object {
-        /** Resolution policy shared by preview and analysis. */
-        private val RESOLUTION =
+        /** Prefer the closest upper rate, then the narrowest range at that rate. */
+        internal fun closestFrameRate(fps: Int, ranges: List<Range<Int>>): Range<Int>? =
+            ranges.minWithOrNull(compareBy({ abs(it.upper - fps) }, { it.upper }, { -it.lower }))
+
+        /** Ranks sensor sizes by pixel distance, keeping all fallbacks for CameraX stream negotiation. */
+        private fun resolutionSelector(stream: CameraStreamOptions): ResolutionSelector =
             ResolutionSelector.Builder()
-                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-                .setResolutionStrategy(
-                    ResolutionStrategy(
-                        Size(1280, 720),
-                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                    )
-                )
+                .setResolutionFilter { sizes, _ ->
+                    sizes.sortedBy { size ->
+                        val dx = size.width.toLong() - stream.width
+                        val dy = size.height.toLong() - stream.height
+                        dx * dx + dy * dy
+                    }
+                }
                 .build()
 
         /** Maps a normalized fill-center viewport point into unrotated source coordinates. */

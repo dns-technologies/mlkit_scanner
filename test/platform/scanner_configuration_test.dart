@@ -10,8 +10,11 @@ void main() => group('$ScannerConfiguration', () {
       'camera': testCamera.selection,
       'zoomRatio': 1.0,
       'torchEnabled': false,
-      'cropRect': null,
+      'cropRect': const CropRect().toJson(),
       'barcodeFormats': 0,
+      'fps': 30,
+      'resolution': {'width': 1280, 'height': 720},
+      'previewEnabled': true,
     });
   });
 
@@ -20,6 +23,20 @@ void main() => group('$ScannerConfiguration', () {
     expect(config.copyWith(scanEnabled: true).toCaptureArguments()['barcodeFormats'], 256 | 32);
     expect(config.hasSameSettings(config.copyWith(barcodeFormats: {BarcodeFormat.ean13, BarcodeFormat.qrCode})), isTrue);
     expect(config.hasSameSettings(testConfiguration), isFalse);
+  });
+
+  test('stream changes require capture and survive unrelated settings updates', () {
+    const config = ScannerConfiguration(camera: testCamera, fps: 15, resolution: CameraResolution.fullHd, previewEnabled: false);
+    expect(config.hasSameCapture(config.copyWith(zoomRatio: 2)), isTrue);
+    expect(config.hasSameCapture(config.copyWith(resolution: const CameraResolution.custom(width: 1920, height: 1080))), isTrue);
+    expect(config.hasSameCapture(config.copyWith(resolution: CameraResolution.sd)), isFalse);
+    expect(config.hasSameCapture(config.copyWith(fps: 30)), isFalse);
+    expect(config.hasSameCapture(config.copyWith(previewEnabled: true)), isFalse);
+    expect(() => config.copyWith(fps: 0).validate(TargetPlatform.iOS), throwsRangeError);
+    expect(
+      () => config.copyWith(resolution: const CameraResolution.custom(width: -1, height: 640)).validate(TargetPlatform.android),
+      throwsRangeError,
+    );
   });
 
   test('unknown cannot silently enable all formats', () {
@@ -41,7 +58,7 @@ void main() => group('$ScannerConfiguration', () {
 
   test('camera selection travels with the same full capture snapshot', () {
     const configuration = ScannerConfiguration(camera: Camera(id: 'back-wide', position: CameraPosition.back, type: CameraType.wideAngle));
-    expect(configuration.toCaptureArguments()['camera'], {'id': 'back-wide', 'position': 1, 'type': 0});
+    expect(configuration.toCaptureArguments()['camera'], {'id': 'back-wide', 'position': 1, 'type': 0, 'isLogical': false});
     expect(configuration.toCaptureArguments().keys, containsAll(['zoomRatio', 'torchEnabled', 'cropRect']));
   });
 });

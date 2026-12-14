@@ -6,6 +6,7 @@ import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/barcode_format.dart';
 import 'package:mlkit_scanner/models/camera.dart';
+import 'package:mlkit_scanner/models/camera_resolution.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
@@ -30,18 +31,21 @@ class BarcodeScanner extends StatefulWidget {
   const BarcodeScanner({
     required this.onScan,
     this.selectBarcode = _firstBarcode,
-    this.zoomRatio = 1,
-    this.flashEnabled = false,
+    this.zoomRatio = ScannerConfiguration.defaultZoomRatio,
+    this.flashEnabled = ScannerConfiguration.defaultTorchEnabled,
     this.cropRect,
     this.maskBuilder = ScannerMask.new,
     this.visorBuilder = ScannerVisor.new,
     this.focusBuilder = ScannerFocus.new,
     required this.camera,
     this.allowLensSwitching = true,
-    this.cameraPaused = false,
-    this.scanning = false,
-    this.barcodeFormats = const {},
-    this.scanDelay = 0,
+    this.fps = ScannerConfiguration.defaultFps,
+    this.resolution = ScannerConfiguration.defaultResolution,
+    this.previewEnabled = ScannerConfiguration.defaultPreviewEnabled,
+    this.cameraPaused = ScannerConfiguration.defaultCameraPaused,
+    this.scanning = ScannerConfiguration.defaultScanEnabled,
+    this.barcodeFormats = ScannerConfiguration.defaultBarcodeFormats,
+    this.scanDelay = ScannerConfiguration.defaultScanDelay,
     this.onError,
     this.onChangeFlashState,
     super.key,
@@ -103,10 +107,22 @@ class BarcodeScanner extends StatefulWidget {
   /// Individual lenses remain fixed regardless of this setting.
   final bool allowLensSwitching;
 
-  /// Whether to freeze the preview and suspend recognition.
+  /// Target camera frames per second. Must be positive and defaults to 30.
+  /// The camera uses the closest supported rate or range.
+  final int fps;
+
+  /// Target frame size for recognition and preview.
+  final CameraResolution resolution;
+
+  /// Whether to deliver the native preview to Flutter.
+  /// Disabling preview discards the last frame. The background stays black until a fresh frame arrives.
+  /// With preview and [scanning] both disabled, the camera stops until either is enabled.
+  /// The scanner retains its resources while it owns the capture.
+  final bool previewEnabled;
+
+  /// Whether to freeze the last visible frame and stop camera streaming and recognition.
+  /// The scanner retains its resources until capture release and applies the latest settings on resume.
   /// A scanner created while paused waits for resume before requesting the camera.
-  /// The last frame stays visible after the idle grace period expires. Resuming uses the latest settings.
-  /// Backgrounding the app stops the camera immediately.
   final bool cameraPaused;
 
   /// Whether to recognize barcodes while this route is current. A modal route suspends recognition without hiding the preview.
@@ -125,6 +141,9 @@ class BarcodeScanner extends StatefulWidget {
     torchEnabled: flashEnabled,
     cropRect: cropRect,
     camera: allowLensSwitching ? camera : camera.mainLens,
+    fps: fps,
+    resolution: resolution,
+    previewEnabled: previewEnabled,
     cameraPaused: cameraPaused,
     scanEnabled: scanning,
     barcodeFormats: Set.unmodifiable(barcodeFormats),
@@ -218,17 +237,20 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
         child: Stack(
           fit: StackFit.expand,
           children: [
-            ValueListenableBuilder(
-              valueListenable: preview,
-              builder:
-                  (context, preview, _) => CameraPreview(
-                    description: preview,
-                    frameKey: _previewKey,
-                    canRetainFrame: () => _controller.isCurrent,
-                    paused: _controller.previewPaused,
-                    onError: _controller.reportError,
-                  ),
-            ),
+            if (!widget.previewEnabled)
+              const ColoredBox(color: Colors.black)
+            else
+              ValueListenableBuilder(
+                valueListenable: preview,
+                builder:
+                    (context, preview, _) => CameraPreview(
+                      description: preview,
+                      frameKey: _previewKey,
+                      canRetainFrame: () => _controller.isCurrent,
+                      paused: _controller.previewPaused,
+                      onError: _controller.reportError,
+                    ),
+              ),
             ValueListenableBuilder(
               valueListenable: _controller.activeCamera,
               builder:

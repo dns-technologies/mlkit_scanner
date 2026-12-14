@@ -170,7 +170,8 @@ final class MlKitChannel {
   Future<void> _invokeVoidMethod(String method, Object? arguments) => _invokeMethod<void>(method, arguments);
 
   /// Requests a physical camera stop for the specified capture lease.
-  Future<void> stopCamera({required String captureId}) => _invokeVoidMethod('pauseCameraMethod', {'captureId': captureId});
+  Future<void> stopCamera({required String captureId, required bool retainPreview}) =>
+      _invokeVoidMethod('pauseCameraMethod', {'captureId': captureId, 'retainPreview': retainPreview});
 
   /// Acquires the camera with the requested settings and optional recognition subscription.
   /// Events may arrive before completion. The caller must be ready to accept the supplied IDs.

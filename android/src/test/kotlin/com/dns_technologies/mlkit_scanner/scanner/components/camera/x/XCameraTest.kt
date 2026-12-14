@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner.scanner.components.camera.x
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testConfiguration
 import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testCamera
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.x.XCameraFixture.Companion.withCameraFixture
 import android.graphics.Rect as AndroidRect
@@ -8,6 +9,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Looper
 import android.util.Rational
+import android.util.Range
 import android.util.Size
 import android.view.Surface
 import androidx.camera.camera2.impl.Camera2ImplConfig
@@ -27,12 +29,12 @@ import androidx.camera.core.impl.CameraInternal
 import androidx.camera.core.impl.StreamSpec
 import androidx.camera.core.internal.ViewPorts
 import com.dns_technologies.mlkit_scanner.PluginError
-import com.dns_technologies.mlkit_scanner.scanner.ScannerConfiguration
 import com.dns_technologies.mlkit_scanner.scanner.components.analyzer.ImageBarcodeAnalyzer
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraAvailability
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraFrame
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewState
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraSelection
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraStreamOptions
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Rect
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
 import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.scannerForTest
@@ -81,9 +83,115 @@ import org.robolectric.shadows.ShadowLooper
 internal class XCameraTest {
     @RunWith(RobolectricTestRunner::class)
     @Config(sdk = [34])
+    class StreamSettings {
+        @Test fun `closest range prefers a stable rate and tolerates missing capabilities`() {
+            val ranges = listOf(Range(15, 30), Range(15, 15), Range(30, 30))
+            assertEquals(Range(30, 30), XCamera.closestFrameRate(28, ranges))
+            assertEquals(Range(15, 15), XCamera.closestFrameRate(10, ranges))
+            assertNull(XCamera.closestFrameRate(30, emptyList()))
+        }
+
+        @Test fun `stopping an analysis-only stream detaches the analyzer and permits reuse`() = withCameraFixture { f ->
+            val stream = testConfiguration.stream.copy(previewEnabled = false)
+            f.start(stream = stream)
+            val analysis = f.groups.single().useCases.single() as ImageAnalysis
+            assertNotNull(f.analyzerOrNull())
+            f.camera.unbind()
+            verify(f.provider).unbind(analysis)
+            verify(f.producer, never()).release()
+            assertNull(f.analyzerOrNull())
+            f.start(stream = stream)
+            assertTrue(f.camera.isReady)
+            assertNotNull(f.analyzerOrNull())
+        }
+
+        @Test fun `resume reuses the configured outputs after closing the device`() = withCameraFixture { f ->
+            f.start()
+            val group = f.groups.single()
+            val preview = group.useCases.filterIsInstance<Preview>().single()
+            val analysis = group.useCases.filterIsInstance<ImageAnalysis>().single()
+            val previous = f.analyzer()
+            f.camera.unbind()
+            verify(f.provider).unbind(preview, analysis)
+            assertNull(f.analyzerOrNull())
+            assertFalse(f.camera.isBound())
+
+            f.start()
+            assertSame(group, f.groups.last())
+            assertTrue(previous !== f.analyzer())
+            verify(f.producer, never()).release()
+            assertTrue(f.camera.isReady)
+
+            f.camera.unbind()
+            f.start(stream = testConfiguration.stream.copy(fps = 15))
+            assertTrue(group !== f.groups.last())
+        }
+
+        @Test fun `disabling preview while idle replaces the texture but reuses the use cases`() = withCameraFixture { f ->
+            f.start()
+            val group = f.groups.single()
+            f.camera.unbind()
+            f.camera.discardPreview()
+            verify(f.producer).release()
+            f.nextProducer = mock(TextureRegistry.SurfaceProducer::class.java)
+            f.start()
+            assertSame(group, f.groups.last())
+            verify(f.nextProducer).setCallback(any())
+        }
+
+        @Test fun `toggling preview keeps the camera and analysis bound and replaces only the texture`() = withCameraFixture { f ->
+            f.start()
+            val preview = f.groups.single().useCases.filterIsInstance<Preview>().single()
+            val analysis = f.analyzer()
+            val first = PreviewSurfaceRequest()
+            preview.surfaceProvider!!.onSurfaceRequested(first.request)
+            f.start(stream = testConfiguration.stream.copy(previewEnabled = false))
+            assertNull(preview.surfaceProvider)
+            assertSame(analysis, f.analyzer())
+            assertNull(f.previews.last())
+            verify(first.request, never()).invalidate()
+
+            f.nextProducer = mock(TextureRegistry.SurfaceProducer::class.java)
+            f.start()
+            assertNotNull(preview.surfaceProvider)
+            assertSame(analysis, f.analyzer())
+            assertEquals(1, f.groups.size)
+            assertTrue(f.camera.isReady)
+            first.finish()
+            verify(f.producer).release()
+        }
+
+        @Test fun `analysis stays active when preview is removed and preview can be restored`() = withCameraFixture { f ->
+            f.targets[0] = CameraTarget(testCamera, CameraSelector.DEFAULT_BACK_CAMERA,
+                frameRates = listOf(Range(15, 15), Range(30, 30)))
+            f.start()
+            val stream = CameraStreamOptions(960, 540, 17, previewEnabled = false)
+            f.start(stream = stream)
+            val analysis = f.groups.last().useCases.single() as ImageAnalysis
+            val filter = requireNotNull(analysis.resolutionSelector?.resolutionFilter)
+            val sizes = listOf(Size(1920, 1080), Size(640, 480), Size(1280, 720), Size(960, 540))
+            assertEquals(Size(960, 540), filter.filter(sizes, 90).first())
+            assertEquals(Size(640, 480), filter.filter(sizes.dropLast(1), 0).first())
+            assertEquals(Range(15, 15), Camera2ImplConfig(analysis.currentConfig)
+                .getCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, null))
+            val image = mock(ImageProxy::class.java)
+            f.analyzer().analyze(image)
+            ShadowLooper.idleMainLooper()
+            verify(image).close()
+            assertTrue(f.camera.isReady)
+            verify(f.producer).release()
+            f.nextProducer = mock(TextureRegistry.SurfaceProducer::class.java)
+            f.start(stream = stream.copy(previewEnabled = true))
+            verify(f.nextProducer).setCallback(any())
+            assertEquals(1, f.groups.last().useCases.filterIsInstance<Preview>().size)
+        }
+    }
+
+    @RunWith(RobolectricTestRunner::class)
+    @Config(sdk = [34])
     class LensSelection {
         @Test fun `switching lenses ignores the previous open state until the device reopens`() = withCameraFixture { f ->
-            val lens = CameraSelection(CameraSelection.BACK, "5")
+            val lens = CameraSelection(CameraSelection.BACK, "5", isLogical = false)
             f.targets += CameraTarget(lens, CameraSelector.DEFAULT_BACK_CAMERA, physical = true)
             f.start()
             f.start(selection = lens)
@@ -99,7 +207,7 @@ internal class XCameraTest {
         }
 
         @Test fun `a lens switch without a device restart is ready on its first frame`() = withCameraFixture { f ->
-            val lens = CameraSelection(CameraSelection.BACK, "5")
+            val lens = CameraSelection(CameraSelection.BACK, "5", isLogical = false)
             f.targets += CameraTarget(lens, CameraSelector.DEFAULT_BACK_CAMERA, physical = true)
             f.start()
             f.start(selection = lens)
@@ -121,7 +229,7 @@ internal class XCameraTest {
         }
 
         @Test fun fixedFocusLensSkipsMeteringAndReset() = withCameraFixture { f ->
-            val front = CameraSelection(CameraSelection.FRONT, "1")
+            val front = CameraSelection(CameraSelection.FRONT, "1", isLogical = false)
             f.targets += CameraTarget(front, CameraSelector.DEFAULT_FRONT_CAMERA, supportsPointFocus = false)
             f.start(selection = front)
             assertTrue(f.camera.resetFocus().isCompleted)
@@ -131,8 +239,8 @@ internal class XCameraTest {
         }
 
         @Test fun explicitLensPinsBothStreamsAndSwitchingCamerasClearsThePin() = withCameraFixture { f ->
-            val rear = CameraSelection(1, "3")
-            val front = CameraSelection(2, "1")
+            val rear = CameraSelection(1, "3", isLogical = false)
+            val front = CameraSelection(2, "1", isLogical = false)
             val selector = CameraSelector.Builder().requireLensFacing(CameraSelector.LENS_FACING_BACK).build()
             f.targets += CameraTarget(rear, selector, physical = true)
             f.targets += CameraTarget(front, CameraSelector.DEFAULT_FRONT_CAMERA)
@@ -156,7 +264,7 @@ internal class XCameraTest {
         }
 
         @Test fun missingLensCannotFallBackToAutomaticSelection() = withCameraFixture { f ->
-            f.start(selection = CameraSelection(1, "missing"))
+            f.start(selection = CameraSelection(1, "missing", isLogical = false))
             assertTrue(f.errors.single() is PluginError.CameraError)
             assertTrue(f.groups.isEmpty())
         }
@@ -225,14 +333,14 @@ internal class XCameraTest {
             }
             val producer = mock(TextureRegistry.SurfaceProducer::class.java)
             val failure = IllegalStateException("Preview callback failed")
-            val camera = XCamera(context, producer, { throw failure })
+            val camera = XCamera(context, { producer }, { throw failure })
 
             val error = runCatching { camera.dispose() }.exceptionOrNull()
 
             assertSame(failure, error)
             assertTrue(camera.disposal.isCompleted)
             verify(displays).unregisterDisplayListener(any())
-            verify(producer).release()
+            verify(producer, never()).release()
             camera.dispose()
             verify(displays, times(1)).unregisterDisplayListener(any())
         }
@@ -243,7 +351,7 @@ internal class XCameraTest {
             }
             f.camera.dispose(); f.camera.dispose()
             assertSame(PluginError.CameraSessionDisposed, runCatching { f.start() }.exceptionOrNull())
-            verify(f.producer).release()
+            verify(f.producer, never()).release()
         }
         @Test fun `device availability is independent from Flutter widget layout`() = withCameraFixture { f ->
             f.start()
@@ -1071,7 +1179,7 @@ internal class XCameraTest {
         @Test
         fun `queued image from cleared analyzer cannot consume resumed scan's first recognition`() = withCameraFixture { f ->
             val barcodes = listOf(Barcode("active", null, 1, 1))
-            val analyzer = object : ImageBarcodeAnalyzer({ 0L }) {
+            val analyzer = object : ImageBarcodeAnalyzer(barcodeFormats = 0, delay = 0, currentTimeMs = { 0L }) {
                 override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode> = barcodes
 
                 override fun disposeAnalyzer() = Unit
@@ -1081,6 +1189,7 @@ internal class XCameraTest {
             scanner.subscribeToScanResults(results::add)
             try {
                 f.start()
+                scanner.setCropArea(testConfiguration.cropArea)
                 scanner.startScan(5_000)
                 val previous = f.analyzer()
                 val stale = image()
@@ -1114,7 +1223,7 @@ internal class XCameraTest {
             doReturn(control).`when`(f.control).cancelFocusAndMetering()
             val calls = CoroutineScope(Dispatchers.Unconfined)
             try {
-                val capture = calls.async { scanner.capture(ScannerConfiguration(camera = testCamera)) }
+                val capture = calls.async { scanner.capture(testConfiguration) }
                 f.future.complete(f.provider)
                 ShadowLooper.idleMainLooper()
                 assertTrue(capture.isCompleted)

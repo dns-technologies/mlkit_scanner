@@ -45,7 +45,7 @@ class ScannerRuntime {
   /// Last accepted capture, including while its owner is idle or awaiting cleanup.
   ScannerCaptureSession? _lastCapture;
 
-  /// Deadline for releasing the camera while idle or manually paused.
+  /// Deadline for disposing resources after the last owner released its capture.
   Timer? _idle;
 
   /// Completion of native cleanup that must finish before the camera can be reused.
@@ -103,12 +103,8 @@ class ScannerRuntime {
   bool canRestoreCapture(ScannerConsumer consumer) => _session == null && identical(_lastCapture?.consumer, consumer);
 
   /// Whether the runtime and consumer both allow a new capture.
-  bool _canCapture(ScannerConsumer consumer) {
-    if (_disposed || !_consumers.contains(consumer) || !consumer.canStartCapture) return false;
-    if (!consumer.cameraPaused) return true;
-    // Only a returning owner can take over a running camera while paused.
-    return consumer.captureState.value == ScannerCaptureState.released && _session?.active == true;
-  }
+  bool _canCapture(ScannerConsumer consumer) =>
+      !_disposed && _consumers.contains(consumer) && consumer.canStartCapture && consumer.configuration.needsFrames;
 
   /// Transfers camera ownership and starts applying the consumer's settings.
   /// A newer capture can supersede this request before setup completes.
@@ -118,10 +114,10 @@ class ScannerRuntime {
     final retention = _resources.retain(previous?.consumer);
     // The frame callback can synchronously change ownership or invalidate the incoming settings.
     if (_session != previous || !_canCapture(consumer)) return;
-    final session = ScannerCaptureSession(channel: _channel, consumer: consumer);
+    final session = ScannerCaptureSession(channel: _channel, consumer: consumer, resources: _resources);
     _session = session;
     _lastCapture = session;
-    _updateIdleDisposal();
+    _cancelIdleDisposal();
     if (previous != null) {
       unawaited(previous.close().catchError(previous.consumer.reportError));
       previous.consumer.setCaptureState(ScannerCaptureState.released);
@@ -147,7 +143,7 @@ class ScannerRuntime {
     _session = null;
     final closing = session.close();
     session.consumer.setCaptureState(ScannerCaptureState.released);
-    _updateIdleDisposal();
+    _scheduleIdleDisposal();
     await closing.catchError(MlKitChannel.logCleanupError);
     // The same controller can start a different capture while release is pending.
     return identical(_lastCapture, session);
@@ -164,28 +160,22 @@ class ScannerRuntime {
     await Future.wait([retention, if (_pause?.done case final pause?) pause.catchError((Object _) {})]);
     await _disposal?.future;
     if (!session.active) return;
-    if (!_resources.allocated && session.consumer.cameraPaused) {
+    if (!session.consumer.configuration.needsFrames) {
       await release(session.consumer);
       return;
     }
-    await _resources.open();
+    await _resources.open(previewEnabled: session.consumer.configuration.previewEnabled);
   }
 
-  /// Cancels an idle deadline when an unpaused capture needs the camera.
+  /// Cancels pending shutdown when a scanner takes ownership.
   void _cancelIdleDisposal() {
     _idle?.cancel();
     _idle = null;
   }
 
-  /// Schedules shutdown for an idle camera or cancels it for an active capture. An existing deadline is never extended.
-  void _updateIdleDisposal() {
-    final session = _session;
-    if (session != null && !session.consumer.cameraPaused) {
-      _cancelIdleDisposal();
-      return;
-    }
-    if (_disposed || _disposal != null || _idle != null) return;
-    if (_session == null && !_resources.allocated) return;
+  /// Only a release can start the shutdown timer. A paused scanner still owns its resources.
+  void _scheduleIdleDisposal() {
+    if (_session != null || _disposed || !_resources.allocated || _disposal != null || _idle != null) return;
     // Allow quick handoffs while bounding how long an idle camera can stay allocated.
     _idle = Timer(cameraShutdownDelay, () {
       _idle = null;
@@ -213,7 +203,7 @@ class ScannerRuntime {
       _pause = (owner: consumer, done: closing);
     }
     consumer.setCaptureState(ScannerCaptureState.released);
-    _updateIdleDisposal();
+    _scheduleIdleDisposal();
     try {
       await closing;
     } finally {
@@ -226,11 +216,9 @@ class ScannerRuntime {
     if (isCurrent(consumer)) await _session!.focus(locked);
   }
 
-  /// Applies changed settings to the current capture and updates its idle deadline.
+  /// Applies changed settings without changing ownership.
   void configurationChanged(ScannerConsumer consumer) {
-    if (!isCurrent(consumer)) return;
-    unawaited(_session!.update());
-    _updateIdleDisposal();
+    if (isCurrent(consumer)) unawaited(_session!.update());
   }
 
   /// Releases idle camera resources. Concurrent callers share the same cleanup and new captures wait for it.
@@ -238,20 +226,14 @@ class ScannerRuntime {
     if (_disposal case final current?) return current.future;
     final operation = Completer<void>();
     _disposal = operation;
-    final session = _session;
-    final release = session == null ? null : _closeSession(session.consumer, pause: false);
-    operation.complete(_shutdown(release));
+    operation.complete(_shutdown());
     return operation.future;
   }
 
   /// Withdraws the preview immediately and releases native resources once pending frame copies and camera work finish.
-  Future<void> _shutdown(Future<void>? release) async {
+  Future<void> _shutdown() async {
     try {
-      await Future.wait<void>([
-        if (release != null) release,
-        _resources.close(),
-        if (_pause?.done case final pause?) pause.catchError((Object _) {}),
-      ]);
+      await Future.wait<void>([_resources.close(), if (_pause?.done case final pause?) pause.catchError((Object _) {})]);
     } finally {
       try {
         await _channel.disposeScanner();

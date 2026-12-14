@@ -1,8 +1,8 @@
 package com.dns_technologies.mlkit_scanner.scanner.utils
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.fullCrop
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraFrame
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Rect
-import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -12,7 +12,7 @@ internal class ScanAreaCalculatorTest {
     @Test
     fun `state reuses crop until frame geometry or visor changes`() {
         val state = ScanAreaState()
-        val scanArea = RecognizeVisorCropRect(scaleWidth = 0.5)
+        val scanArea = fullCrop.copy(scaleWidth = 0.5)
 
         val first = state.resolve(metadata(0), scanArea)
         val same = state.resolve(metadata(0), scanArea.copy())
@@ -33,7 +33,7 @@ internal class ScanAreaCalculatorTest {
     fun `full visor produces full frame`() {
         assertEquals(
             Rect(0, 0, 720, 1280),
-            ScanAreaCalculator.calculate(metadata(0), RecognizeVisorCropRect()),
+            ScanAreaCalculator.calculate(metadata(0), fullCrop),
         )
     }
 
@@ -61,7 +61,7 @@ internal class ScanAreaCalculatorTest {
     fun `crop larger than preview is clipped to frame bounds`() {
         val crop = ScanAreaCalculator.calculate(
             frame(width = 721, height = 1281, rotationDegree = 0),
-            RecognizeVisorCropRect(
+            fullCrop.copy(
                 scaleWidth = 2.0,
                 scaleHeight = 2.0,
                 centerOffsetX = 1.0,
@@ -79,7 +79,7 @@ internal class ScanAreaCalculatorTest {
                 Rect(0, 0, 0, 0),
                 ScanAreaCalculator.calculate(
                     metadata(rotationDegree),
-                    RecognizeVisorCropRect(
+                    fullCrop.copy(
                         scaleWidth = 0.2,
                         scaleHeight = 0.2,
                         centerOffsetX = 3.0,
@@ -96,7 +96,7 @@ internal class ScanAreaCalculatorTest {
             Rect(504, 0, 720, 1280),
             ScanAreaCalculator.calculate(
                 metadata(0),
-                RecognizeVisorCropRect(
+                fullCrop.copy(
                     scaleWidth = 0.5,
                     scaleHeight = 1.0,
                     centerOffsetX = 0.9,
@@ -111,7 +111,7 @@ internal class ScanAreaCalculatorTest {
             Rect(10, 20, 710, 1260),
             ScanAreaCalculator.calculate(
                 frame(cropRect = Rect(10, 20, 710, 1260)),
-                RecognizeVisorCropRect(),
+                fullCrop,
             ),
         )
     }
@@ -122,7 +122,7 @@ internal class ScanAreaCalculatorTest {
             Rect(12, 22, 708, 1258),
             ScanAreaCalculator.calculate(
                 frame(cropRect = Rect(11, 21, 709, 1259)),
-                RecognizeVisorCropRect(),
+                fullCrop,
             ),
         )
     }
@@ -133,7 +133,7 @@ internal class ScanAreaCalculatorTest {
             Rect(0, 0, 0, 0),
             ScanAreaCalculator.calculate(
                 metadata(0),
-                RecognizeVisorCropRect(centerOffsetX = Double.MAX_VALUE),
+                fullCrop.copy(centerOffsetX = Double.MAX_VALUE),
             ),
         )
     }
@@ -141,7 +141,7 @@ internal class ScanAreaCalculatorTest {
     private fun assertCrop(rotationDegree: Int, expected: Rect) {
         val crop = ScanAreaCalculator.calculate(
             metadata(rotationDegree),
-            RecognizeVisorCropRect(
+            fullCrop.copy(
                 scaleWidth = 0.5,
                 scaleHeight = 0.4,
                 centerOffsetX = 0.2,

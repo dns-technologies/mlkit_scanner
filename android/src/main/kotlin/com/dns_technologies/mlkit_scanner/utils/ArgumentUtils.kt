@@ -18,36 +18,11 @@ internal object ArgumentUtils {
         return Size(width.roundToInt().coerceAtLeast(1), height.roundToInt().coerceAtLeast(1))
     }
 
-    /** Reads an optional nested map, rejecting values of another type. */
-    fun Map<*, *>.optionalMap(key: String): Map<*, *>? =
-        when (val value = this[key]) {
-            null -> null
-            is Map<*, *> -> value
-            else -> throw PluginError.InvalidArguments
-        }
-
     /** Requires a nested map under the requested channel key. */
-    fun Map<*, *>.requireMap(key: String): Map<*, *> =
-        optionalMap(key) ?: throw PluginError.InvalidArguments
+    fun Map<*, *>.requireMap(key: String): Map<*, *> = this[key].requireMap()
 
-    /** Reads an optional Boolean without coercing numbers or strings. */
-    fun Map<*, *>.optionalBoolean(key: String): Boolean? =
-        when (val value = this[key]) {
-            null -> null
-            is Boolean -> value
-            else -> throw PluginError.InvalidArguments
-        }
-
-    /** Requires a Boolean under the requested channel key. */
-    fun Map<*, *>.requireBoolean(key: String): Boolean =
-        optionalBoolean(key) ?: throw PluginError.InvalidArguments
-
-    /** Reads an optional numeric value while rejecting NaN and infinities. */
-    fun Map<*, *>.optionalFiniteDouble(key: String): Double? =
-        when (val value = this[key]) {
-            null -> null
-            else -> value.requireFiniteDouble()
-        }
+    /** Requires a Boolean without coercing numbers or strings. */
+    fun Map<*, *>.requireBoolean(key: String): Boolean = this[key] as? Boolean ?: throw PluginError.InvalidArguments
 
     /** Requires a finite numeric value under the requested channel key. */
     fun Map<*, *>.requireFiniteDouble(key: String): Double = this[key].requireFiniteDouble()

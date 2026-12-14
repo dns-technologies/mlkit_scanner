@@ -4,6 +4,7 @@ export 'models/barcode_format.dart';
 export 'models/barcode_value_type.dart';
 export 'models/camera.dart';
 export 'models/camera_position.dart';
+export 'models/camera_resolution.dart';
 export 'models/camera_type.dart';
 export 'models/crop_rect.dart';
 export 'utils/mlkit_utils.dart';

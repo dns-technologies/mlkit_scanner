@@ -81,13 +81,10 @@ class BarcodeScannerController implements ScannerConsumer {
   ScannerConfiguration get configuration => _foreground ? _configuration : _configuration.copyWith(scanEnabled: false);
 
   @override
-  bool get cameraPaused => _configuration.cameraPaused;
-
-  @override
   bool get isScanning => _foreground && _configuration.recognitionEnabled && isCurrent;
 
   /// Whether the preview should hold its own frame instead of showing the shared stream.
-  bool get previewPaused => cameraPaused || !isCurrent;
+  bool get previewPaused => _configuration.cameraPaused || !isCurrent;
 
   /// Recognition and focus area from the last locally valid settings.
   CropRect get cropRect => _configuration.effectiveCropRect;
@@ -96,7 +93,8 @@ class BarcodeScannerController implements ScannerConsumer {
   ValueListenable<Camera?> get activeCamera => _activeCamera;
 
   /// Whether the preview accepts gestures for the selected camera.
-  bool get acceptsFocusGesture => _foreground && _captureState.value == ScannerCaptureState.ready && isCurrent;
+  bool get acceptsFocusGesture =>
+      _foreground && _configuration.needsFrames && _captureState.value == ScannerCaptureState.ready && isCurrent;
 
   /// Whether a gesture can change the focus of the active camera.
   bool get canFocus => acceptsFocusGesture && _activeCamera.value?.supportsPointFocus == true;

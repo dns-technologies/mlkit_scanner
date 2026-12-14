@@ -40,6 +40,16 @@ extension AVCaptureDevice {
         data["supportsPointFocus"] = supportsPointFocus
         data["minZoomRatio"] = Double(minAvailableVideoZoomFactor)
         data["maxZoomRatio"] = Double(maxAvailableVideoZoomFactor)
+        data["fpsRanges"] = formats.flatMap { format -> [[String: Int]] in
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return format.videoSupportedFrameRateRanges.map { range in
+                [
+                    "width": Int(size.width), "height": Int(size.height),
+                    "min": max(1, Int(range.minFrameRate.rounded())),
+                    "max": max(1, Int(range.maxFrameRate.rounded())),
+                ]
+            }
+        }
         return data
     }
 

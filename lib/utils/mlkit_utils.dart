@@ -4,12 +4,10 @@ import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 
 /// Camera discovery and idle shutdown settings available without an active capture.
 abstract class MLKitUtils {
-  /// App-wide delay before releasing resources after the active capture is
-  /// released or manually paused. Defaults to 300 milliseconds.
+  /// App-wide delay before disposing scanner resources after capture release.
   ///
-  /// The camera keeps streaming without recognition during this grace period.
-  /// Resuming or acquiring an unpaused capture cancels shutdown. Hidden
-  /// registrations and changes to paused controls do not extend the deadline.
+  /// A new capture cancels pending shutdown. A manual pause stops the stream
+  /// and keeps resources allocated without starting this timer.
   static Duration get cameraShutdownDelay => ScannerRuntime.cameraShutdownDelay;
 
   /// Sets the delay used by the next scheduled shutdown. Pending timers keep

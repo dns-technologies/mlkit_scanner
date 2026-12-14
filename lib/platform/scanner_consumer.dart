@@ -17,7 +17,10 @@ enum ScannerCaptureState {
   /// Capture settings are acknowledged and focus controls are available.
   ready,
 
-  /// A previous owner that can take back an active camera even while paused.
+  /// The scanner retains ownership with frame delivery stopped until a consumer returns.
+  idle,
+
+  /// A previous owner that can request a new capture when it needs frames.
   released,
 }
 
@@ -37,9 +40,6 @@ abstract interface class ScannerConsumer {
 
   /// Desired settings with any temporary restrictions on recognition applied.
   ScannerConfiguration get configuration;
-
-  /// Whether the consumer requests a frozen preview and suspended recognition.
-  bool get cameraPaused;
 
   /// Whether this consumer owns a capture with barcode recognition enabled.
   bool get isScanning;

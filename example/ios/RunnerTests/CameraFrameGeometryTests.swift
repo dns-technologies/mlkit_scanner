@@ -13,7 +13,8 @@ final class CameraFrameGeometryTests: XCTestCase {
         XCTAssertEqual(geometry.recognitionBounds(crop), CGRect(x: 650, y: 250, width: 350, height: 500))
     }
 
-    func testFullAndMissingCropUseVisibleBufferAcrossOrientations() {
+    func testFullCropUsesVisibleBufferAcrossOrientations() throws {
+        let crop = try CropRect(arguments: testCropArguments())
         let cases: [(CGSize, CGSize, CGRect)] = [
             (CGSize(width: 720, height: 1280), CGSize(width: 400, height: 800),
              CGRect(x: 40, y: 0, width: 640, height: 1280)),
@@ -26,8 +27,7 @@ final class CameraFrameGeometryTests: XCTestCase {
         for (source, viewport, expected) in cases {
             let geometry = CameraFrameGeometry(source: source, viewport: viewport)
 
-            XCTAssertEqual(geometry.recognitionBounds(nil), expected)
-            XCTAssertEqual(geometry.recognitionBounds(CropRect()), expected)
+            XCTAssertEqual(geometry.recognitionBounds(crop), expected)
         }
     }
 

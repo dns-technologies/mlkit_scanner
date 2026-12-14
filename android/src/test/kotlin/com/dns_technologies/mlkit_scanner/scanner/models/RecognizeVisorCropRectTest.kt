@@ -1,17 +1,18 @@
 package com.dns_technologies.mlkit_scanner.scanner.models
 
 import com.dns_technologies.mlkit_scanner.PluginError
-import org.junit.Assert.assertEquals
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.cropArguments
 import org.junit.Assert.assertSame
 import org.junit.Test
 
 internal class RecognizeVisorCropRectTest {
     @Test
-    fun `map factory applies defaults`() {
-        assertEquals(
-            RecognizeVisorCropRect(),
-            RecognizeVisorCropRect.fromMap(emptyMap<String, Any?>()),
-        )
+    fun `map factory requires all crop components`() {
+        for (key in cropArguments.keys) {
+            assertSame(PluginError.InvalidArguments, runCatching {
+                RecognizeVisorCropRect.fromMap(cropArguments - key)
+            }.exceptionOrNull())
+        }
     }
 
     @Test
@@ -25,7 +26,7 @@ internal class RecognizeVisorCropRectTest {
         ).forEach { arguments ->
             assertSame(
                 PluginError.InvalidArguments,
-                runCatching { RecognizeVisorCropRect.fromMap(arguments) }.exceptionOrNull(),
+                runCatching { RecognizeVisorCropRect.fromMap(cropArguments + arguments) }.exceptionOrNull(),
             )
         }
     }

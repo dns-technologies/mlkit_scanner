@@ -179,7 +179,7 @@ internal class MlkitImageBarcodeAnalyzerTest {
                 received = it.getArgument(0)
                 Tasks.forResult(emptyList<MlkitBarcode>())
             }.`when`(scanner).process(anyValue<InputImage>())
-            val analyzer = MlkitImageBarcodeAnalyzer({ scanner }, { 0L }, {}).also { analyzers += it }
+            val analyzer = MlkitImageBarcodeAnalyzer(0, 0, { scanner }, { 0L }, {}).also { analyzers += it }
 
             analyzer.analyzeOnWorker(FakeFrame(), null)
 
@@ -290,6 +290,8 @@ internal class MlkitImageBarcodeAnalyzerTest {
             val created = mutableListOf<Int>()
             val clients = mutableListOf<BarcodeScanner>()
             val analyzer = MlkitImageBarcodeAnalyzer(
+                barcodeFormats = 0,
+                delay = 0,
                 scannerFactory = { formats ->
                     created += formats
                     barcodeScanner().also { clients += it }
@@ -360,6 +362,8 @@ internal class MlkitImageBarcodeAnalyzerTest {
             fromByteArray: (ByteArray, Int, Int, Int, Int) -> InputImage =
                 { _, _, _, _, _ -> mock(InputImage::class.java) },
         ): MlkitImageBarcodeAnalyzer = MlkitImageBarcodeAnalyzer(
+            barcodeFormats = 0,
+            delay = 0,
             scannerFactory = { scanner },
             currentTimeMs = currentTimeMs,
             logError = logError,
@@ -555,6 +559,8 @@ internal class MlkitImageBarcodeAnalyzerTest {
             scanner: BarcodeScanner,
             logError: (String) -> Unit = {},
         ) = MlkitImageBarcodeAnalyzer(
+            barcodeFormats = 0,
+            delay = 0,
             scannerFactory = { scanner },
             currentTimeMs = { 0L },
             logError = logError,

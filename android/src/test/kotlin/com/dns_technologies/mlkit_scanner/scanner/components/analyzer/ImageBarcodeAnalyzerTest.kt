@@ -151,7 +151,7 @@ internal class ImageBarcodeAnalyzerTest {
                 error("Base analyzer must not access frame bytes")
             override fun close() = error("Base analyzer must not close a borrowed frame")
         }
-        val analyzer = object : ImageBarcodeAnalyzer({ 0L }) {
+        val analyzer = object : ImageBarcodeAnalyzer(barcodeFormats = 0, delay = 0, currentTimeMs = { 0L }) {
             override fun analyzeFrame(frame: CameraFrame, cropRect: Rect?): List<Barcode> {
                 assertSame(borrowedFrame, frame)
                 assertSame(crop, cropRect)
@@ -583,7 +583,7 @@ internal class ImageBarcodeAnalyzerTest {
         currentTimeMs: () -> Long = clock::read,
         private val onDispose: () -> Unit = {},
         private val analysis: () -> List<Barcode>? = { null },
-    ) : ImageBarcodeAnalyzer(currentTimeMs = currentTimeMs) {
+    ) : ImageBarcodeAnalyzer(barcodeFormats = 0, delay = 0, currentTimeMs = currentTimeMs) {
         val analysisCalls = AtomicInteger()
         val disposeCalls = AtomicInteger()
         val resourcesDisposed = CountDownLatch(1)

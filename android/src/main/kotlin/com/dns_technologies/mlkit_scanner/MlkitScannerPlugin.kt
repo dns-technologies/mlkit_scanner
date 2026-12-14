@@ -177,12 +177,13 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         }
         when (call.method) {
             "pauseCameraMethod" -> {
-                scanner?.pauseCamera()
+                val retainPreview = values.requireBoolean("retainPreview")
+                scanner?.pauseCamera(retainPreview)
                 closeSelected()
                 reply.success(null)
             }
             "updatePreviewGeometry" -> {
-                lease.consumer.updateGeometry(values.requireSize())
+                lease.consumer.size = values.requireSize()
                 current().updateGeometry()
                 reply.success(null)
             }
@@ -279,12 +280,13 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         val scanId = values["subscriptionId"]
         if (scanId != null && (scanId !is String || scanId.isEmpty()))
             throw PluginError.InvalidArguments
-        val lease = selected?.takeIf { it.id == id } ?: run {
+        val lease = selected?.takeIf { it.id == id }?.apply {
+            if (consumer.viewId != viewId) throw PluginError.InvalidArguments
+            consumer.size = geometry
+        } ?: run {
             closeSelected()
-            CaptureLease(ScannerConsumer(viewId), id).also { selected = it }
+            CaptureLease(ScannerConsumer(viewId, geometry), id).also { selected = it }
         }
-        if (lease.consumer.viewId != viewId) throw PluginError.InvalidArguments
-        lease.consumer.updateGeometry(geometry)
         lease.cancelScan()
         if (lease.configured) scanner?.pauseScan()
         (scanId as? String)?.let { lease.startScan(it, delay) }
@@ -298,7 +300,7 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
                 activityBinding?.activityLifecycle ?: throw PluginError.CameraSessionDisposed
             val device =
                 scanner
-                    ?: createScanner().also {
+                    ?: createScanner(configuration.barcodeFormats, delay).also {
                         scanner = it
                         it.attachActivity(lifecycle)
                     }
@@ -339,11 +341,11 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
     }
 
     /** Creates the shared texture camera and recognition coordinator for this engine. */
-    private fun createScanner(): Scanner = Scanner.create(
+    private fun createScanner(barcodeFormats: Int, delay: Int): Scanner = Scanner.create(
         cameraFactory = {
-            XCamera(requireNotNull(context), requireNotNull(textures).createSurfaceProducer())
+            XCamera(requireNotNull(context), requireNotNull(textures)::createSurfaceProducer)
         },
-        analyzerFactory = ::MlkitImageBarcodeAnalyzer,
+        analyzerFactory = { MlkitImageBarcodeAnalyzer(barcodeFormats, delay) },
         mainHandler = mainHandler,
         onReleased = ::onScannerReleased,
         onResult = ::emitResult,

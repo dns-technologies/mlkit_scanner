@@ -8,11 +8,11 @@ import XCTest
 
 final class MlkitBarcodeScannerTests: XCTestCase {
     func testProcessVideoOutputRecognizesBarcodeForItsSubscription() throws {
-        let scanner = MlkitBarcodeScanner(delay: 0, cropRect: nil, barcodeFormats: 256 | 32)
+        let scanner = MlkitBarcodeScanner(delay: 0, cropRect: try CropRect(arguments: testCropArguments()), barcodeFormats: 256 | 32)
         XCTAssertEqual(scanner.barcodeFormats, 256 | 32)
         var barcodes: [ScannerBarcode] = []
         scanner.setDelay(delay: 0)
-        scanner.updateCropRect(cropRect: try CropRect(arguments: [:]))
+        scanner.updateCropRect(cropRect: try CropRect(arguments: testCropArguments()))
         let sampleBuffer = try makeSampleBuffer(
             from: qrCodeImage(containing: "mlkit-scanner-test")
         )
@@ -30,8 +30,8 @@ final class MlkitBarcodeScannerTests: XCTestCase {
         scanner.unsubscribe()
     }
 
-    func testReplacingAndRemovingSubscriptionSuppressesObsoleteDeliveries() {
-        let scanner = MlkitBarcodeScanner(delay: 0, cropRect: nil)
+    func testReplacingAndRemovingSubscriptionSuppressesObsoleteDeliveries() throws {
+        let scanner = MlkitBarcodeScanner(delay: 0, cropRect: try CropRect(arguments: testCropArguments()), barcodeFormats: 0)
         var previousResults = 0
         var currentResults = 0
         let previous = scanner.subscribe { _ in previousResults += 1 }
@@ -51,7 +51,7 @@ final class MlkitBarcodeScannerTests: XCTestCase {
     }
 
     func testReplacementSubscriptionAnalyzesImmediatelyDuringPreviousSuccessfulCooldown() throws {
-        let scanner = MlkitBarcodeScanner(delay: 60_000, cropRect: nil)
+        let scanner = MlkitBarcodeScanner(delay: 60_000, cropRect: try CropRect(arguments: testCropArguments()), barcodeFormats: 0)
         let sampleBuffer = try makeSampleBuffer(from: qrCodeImage(containing: "replacement"))
         let viewport = CGSize(width: 400, height: 400)
         let previousResult = expectation(description: "previous subscription result")
@@ -72,7 +72,7 @@ final class MlkitBarcodeScannerTests: XCTestCase {
     }
 
     func testQueuedFrameFromPreviousSubscriptionDoesNotBlockCurrentFrame() throws {
-        let scanner = MlkitBarcodeScanner(delay: 60_000, cropRect: nil)
+        let scanner = MlkitBarcodeScanner(delay: 60_000, cropRect: try CropRect(arguments: testCropArguments()), barcodeFormats: 0)
         let sampleBuffer = try makeSampleBuffer(from: qrCodeImage(containing: "current"))
         let viewport = CGSize(width: 400, height: 400)
         let previous = scanner.subscribe { _ in XCTFail("Cancelled subscription received a result") }

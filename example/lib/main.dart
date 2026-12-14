@@ -28,6 +28,32 @@ class _ScannerPageState extends State<_ScannerPage> {
   /// User-visible recognition cooldown choices in milliseconds.
   static const _delayOptions = {'0 milliseconds': 0, '100 milliseconds': 100, '500 milliseconds': 500, '2000 milliseconds': 2000};
 
+  /// Target frame sizes in sensor orientation.
+  static const _resolutions = [
+    CameraResolution.sd,
+    CameraResolution.custom(width: 960, height: 540),
+    CameraResolution.hd,
+    CameraResolution.fullHd,
+  ];
+
+  /// Initial target when no user preference or camera capabilities are available.
+  static const _defaultFps = 30;
+
+  /// Preferred frame rate, preserved when a lens temporarily limits the available choices.
+  int _preferredFps = _defaultFps;
+
+  /// Frame rate targets for the active lens and resolution.
+  List<int> _rates = const [];
+
+  /// Closest available target, preferring the lower rate on a tie.
+  int get _fps => _rates.isEmpty ? _defaultFps : _rates.reduce((a, b) => (a - _preferredFps).abs() <= (b - _preferredFps).abs() ? a : b);
+
+  /// Target dimensions shared by analysis and preview.
+  CameraResolution _resolution = CameraResolution.hd;
+
+  /// Whether to show live camera frames beneath the scanner overlay.
+  bool _previewEnabled = true;
+
   /// Most recent barcode text; absent until a barcode has been recognized.
   String? _barcode;
 
@@ -37,7 +63,7 @@ class _ScannerPageState extends State<_ScannerPage> {
   /// Whether the scanner requests barcode recognition.
   bool _scanning = false;
 
-  /// Whether preview and recognition are paused while the camera stays warm.
+  /// Whether the camera stream is stopped with the last preview frame visible.
   bool _cameraPaused = false;
 
   /// Torch state requested by the user.
@@ -105,6 +131,7 @@ class _ScannerPageState extends State<_ScannerPage> {
       _flashEnabled = false;
       _actualFlashEnabled = false;
       _zoomRatio = _activeCamera?.minZoomRatio ?? 1;
+      _rates = _activeCamera?.supportedFpsFor(_resolution) ?? const [];
       _error = null;
     });
   }
@@ -184,6 +211,9 @@ class _ScannerPageState extends State<_ScannerPage> {
           cropRect: _cropRect,
           camera: camera,
           allowLensSwitching: _allowLensSwitching,
+          fps: _fps,
+          resolution: _resolution,
+          previewEnabled: _previewEnabled,
           cameraPaused: _cameraPaused,
           scanning: _scanning,
           scanDelay: _scanDelay,
@@ -256,6 +286,7 @@ class _ScannerPageState extends State<_ScannerPage> {
         if (_error case final error?) _buildError(error),
         _cameraPicker(),
         _scanSettings(_activeCamera),
+        _streamSettings(),
       ],
     );
   }
@@ -289,16 +320,29 @@ class _ScannerPageState extends State<_ScannerPage> {
           children: [
             if (camera != null && camera.minZoomRatio < camera.maxZoomRatio)
               _ZoomPresets(camera: camera, value: _zoomRatio, onChanged: (ratio) => setState(() => _zoomRatio = ratio)),
-            if (camera?.hasTorch == true) ...[
-              FilterChip(
-                avatar: Icon(_flashEnabled ? Icons.flash_on : Icons.flash_off, size: 18),
-                label: Text('Flash: ${_flashEnabled ? 'on' : 'off'}'),
-                selected: _flashEnabled,
-                showCheckmark: false,
-                onSelected: (enabled) => setState(() => _flashEnabled = enabled),
-              ),
-              if (defaultTargetPlatform == TargetPlatform.iOS) Text('Actual torch: $_actualFlashEnabled'),
-            ],
+            Wrap(
+              spacing: 8,
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (camera?.hasTorch == true)
+                  FilterChip(
+                    avatar: Icon(_flashEnabled ? Icons.flash_on : Icons.flash_off, size: 18),
+                    label: Text('Flash: ${_flashEnabled ? 'on' : 'off'}'),
+                    selected: _flashEnabled,
+                    showCheckmark: false,
+                    onSelected: (enabled) => setState(() => _flashEnabled = enabled),
+                  ),
+                FilterChip(
+                  avatar: Icon(_previewEnabled ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 18),
+                  label: const Text('Preview'),
+                  selected: _previewEnabled,
+                  showCheckmark: false,
+                  onSelected: (enabled) => setState(() => _previewEnabled = enabled),
+                ),
+                if (camera?.hasTorch == true && defaultTargetPlatform == TargetPlatform.iOS) Text('Actual torch: $_actualFlashEnabled'),
+              ],
+            ),
           ],
         ),
         _controlPair(
@@ -323,6 +367,141 @@ class _ScannerPageState extends State<_ScannerPage> {
       ],
     ),
   );
+
+  /// Updates frame dimensions and the matching choices in the same capture.
+  void _selectResolution(CameraResolution size) {
+    setState(() {
+      _resolution = size;
+      _rates = _activeCamera?.supportedFpsFor(size) ?? const [];
+    });
+  }
+
+  /// Frame rate and resolution presets shared by recognition and preview.
+  Widget _streamSettings() => Card.filled(
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_rates.isNotEmpty) ...[
+            _sectionTitle(context, Icons.speed_rounded, 'Frame rate (FPS)'),
+            _FrameRates(rates: _rates, value: _fps, onChanged: (rate) => setState(() => _preferredFps = rate)),
+            const SizedBox(height: 8),
+          ],
+          _sectionTitle(context, Icons.aspect_ratio_rounded, 'Resolution'),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final size in _resolutions)
+                _PresetChip(
+                  label: '${size.width}×${size.height}',
+                  compact: true,
+                  selected: size == _resolution,
+                  onSelected: () => _selectResolution(size),
+                ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Shows short lists as chips and lets the user step through longer ranges.
+class _FrameRates extends StatelessWidget {
+  const _FrameRates({required this.rates, required this.value, required this.onChanged});
+
+  /// Available frame rate targets in ascending order.
+  final List<int> rates;
+
+  /// Active frame rate in frames per second.
+  final int value;
+
+  /// Applies a selection after a tap or a completed slider drag.
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    if (rates.length <= 8) {
+      return Wrap(
+        spacing: 8,
+        children: [for (final rate in rates) _PresetChip(label: '$rate', selected: rate == value, onSelected: () => onChanged(rate))],
+      );
+    }
+    var index = rates.indexOf(value);
+    return StatefulBuilder(
+      builder:
+          (context, update) => Row(
+            children: [
+              IconButton(
+                tooltip: 'Decrease FPS',
+                onPressed: index > 0 ? () => onChanged(rates[index - 1]) : null,
+                icon: const Icon(Icons.remove),
+              ),
+              Expanded(
+                child: Slider(
+                  value: index.toDouble(),
+                  max: rates.length - 1.0,
+                  divisions: rates.length - 1,
+                  label: '${rates[index]} FPS',
+                  semanticFormatterCallback: (position) => '${rates[position.round()]} FPS',
+                  onChanged: (position) => update(() => index = position.round()),
+                  onChangeEnd: (position) => onChanged(rates[position.round()]),
+                ),
+              ),
+              Text('${rates[index]}', style: Theme.of(context).textTheme.labelLarge),
+              IconButton(
+                tooltip: 'Increase FPS',
+                onPressed: index < rates.length - 1 ? () => onChanged(rates[index + 1]) : null,
+                icon: const Icon(Icons.add),
+              ),
+            ],
+          ),
+    );
+  }
+}
+
+/// Heading for a group of related camera choices.
+Widget _sectionTitle(BuildContext context, IconData icon, String title) => Row(
+  children: [Icon(icon, size: 18), const SizedBox(width: 8), Expanded(child: Text(title, style: Theme.of(context).textTheme.titleSmall))],
+);
+
+/// A single choice with a stable width and a highlighted active state.
+class _PresetChip extends StatelessWidget {
+  const _PresetChip({required this.label, required this.selected, required this.onSelected, this.icon, this.compact = false});
+
+  /// Display name of the option.
+  final String label;
+
+  /// Whether this option is active.
+  final bool selected;
+
+  /// Selects this option.
+  final VoidCallback onSelected;
+
+  /// Whether to use narrower insets for long numeric labels.
+  final bool compact;
+
+  /// Optional symbol preceding the label.
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final foreground = selected ? colors.onPrimary : colors.onSurface;
+    return ChoiceChip(
+      avatar: icon == null ? null : Icon(icon, size: 18, color: foreground),
+      label: Text(label),
+      labelStyle: TextStyle(color: foreground),
+      labelPadding: compact ? EdgeInsets.zero : const EdgeInsets.symmetric(horizontal: 4),
+      selected: selected,
+      selectedColor: colors.primary,
+      showCheckmark: false,
+      onSelected: (enabled) {
+        if (enabled) onSelected();
+      },
+    );
+  }
 }
 
 /// Inline lens choices that keep the preview visible during selection.
@@ -353,24 +532,13 @@ class _CameraPicker extends StatelessWidget {
     CameraType.unknown => lens ? 'Lens ${camera.id}' : 'Camera ${camera.id}',
   };
 
-  /// Keeps each button the same width when the selection changes.
-  Widget _choice(Camera camera, ColorScheme colors, {bool lens = false}) {
-    // The same physical lens can belong to several logical cameras.
-    final active = identical(selected, camera);
-    final foreground = active ? colors.onPrimary : colors.onSurface;
-    return ChoiceChip(
-      avatar: camera.isLogical ? Icon(Icons.layers_outlined, size: 18, color: foreground) : null,
-      label: Text(_label(camera, lens: lens)),
-      labelStyle: TextStyle(color: foreground),
-      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-      selected: active,
-      selectedColor: colors.primary,
-      showCheckmark: false,
-      onSelected: (enabled) {
-        if (enabled) onSelected(camera);
-      },
-    );
-  }
+  /// Distinguishes the same physical lens listed under different camera groups.
+  Widget _choice(Camera camera, {bool lens = false}) => _PresetChip(
+    icon: camera.isLogical ? Icons.layers_outlined : null,
+    label: _label(camera, lens: lens),
+    selected: identical(selected, camera),
+    onSelected: () => onSelected(camera),
+  );
 
   /// Group selector and switching policy above the group's individual lenses.
   Widget _lensGroup(Camera camera, ThemeData theme) {
@@ -379,7 +547,7 @@ class _CameraPicker extends StatelessWidget {
       children: [
         Row(
           children: [
-            _choice(camera, theme.colorScheme),
+            _choice(camera),
             if (camera == selected)
               Expanded(
                 child: SwitchListTile(
@@ -394,7 +562,7 @@ class _CameraPicker extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsetsDirectional.only(start: 12),
-          child: Wrap(spacing: 8, children: [for (final lens in camera.lenses) _choice(lens, theme.colorScheme, lens: true)]),
+          child: Wrap(spacing: 8, children: [for (final lens in camera.lenses) _choice(lens, lens: true)]),
         ),
       ],
     );
@@ -415,18 +583,14 @@ class _CameraPicker extends StatelessWidget {
           children: [
             for (final position in [CameraPosition.back, CameraPosition.front, CameraPosition.unspecified])
               if (groups[position] case final group?) ...[
-                Row(
-                  children: [
-                    Icon(position == CameraPosition.front ? Icons.camera_front_outlined : Icons.camera_rear_outlined, size: 18),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(switch (position) {
-                        CameraPosition.back => 'Rear cameras',
-                        CameraPosition.front => 'Front cameras',
-                        CameraPosition.unspecified => 'Other cameras',
-                      }, style: theme.textTheme.titleSmall),
-                    ),
-                  ],
+                _sectionTitle(
+                  context,
+                  position == CameraPosition.front ? Icons.camera_front_outlined : Icons.camera_rear_outlined,
+                  switch (position) {
+                    CameraPosition.back => 'Rear cameras',
+                    CameraPosition.front => 'Front cameras',
+                    CameraPosition.unspecified => 'Other cameras',
+                  },
                 ),
                 for (final camera in group)
                   if (camera.isLogical) _lensGroup(camera, theme),
@@ -434,7 +598,7 @@ class _CameraPicker extends StatelessWidget {
                   spacing: 8,
                   children: [
                     for (final camera in group)
-                      if (!camera.isLogical) _choice(camera, theme.colorScheme),
+                      if (!camera.isLogical) _choice(camera),
                   ],
                 ),
               ],
@@ -472,14 +636,7 @@ class _ZoomPresets extends StatelessWidget {
       children: [
         Text('Zoom', style: Theme.of(context).textTheme.titleSmall),
         for (final ratio in [min, min + (max - min) / 2, max])
-          ChoiceChip(
-            label: Text(_label(ratio)),
-            selected: ratio == value,
-            showCheckmark: false,
-            onSelected: (enabled) {
-              if (enabled) onChanged(ratio);
-            },
-          ),
+          _PresetChip(label: _label(ratio), selected: ratio == value, onSelected: () => onChanged(ratio)),
       ],
     );
   }

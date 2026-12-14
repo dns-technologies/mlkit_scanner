@@ -57,9 +57,9 @@ final class CameraPreview: NSObject, CameraPreviewing {
         }
     }
     /// Current viewport geometry owned by the session queue.
-    private var viewport = CGSize(width: 1, height: 1)
+    private var viewport: CGSize?
     /// Current normalized focus area owned by the session queue.
-    private var crop = CropRect()
+    private var crop: CropRect?
     /// Physical video orientation applied on the session queue.
     private var orientation: AVCaptureVideoOrientation = .portrait
     /// Torch observation installed and invalidated on main.
@@ -132,7 +132,6 @@ final class CameraPreview: NSObject, CameraPreviewing {
                 session.beginConfiguration()
                 do {
                     defer { session.commitConfiguration() }
-                    session.sessionPreset = .hd1280x720
                     guard session.canAddInput(input) else { throw MlKitPluginError.initCameraError }
                     session.addInput(input)
                     guard session.canAddOutput(video) else { throw MlKitPluginError.initCameraError }
@@ -172,41 +171,47 @@ final class CameraPreview: NSObject, CameraPreviewing {
             }
             session.addInput(input)
             camera = device
-            installReceiver()
             return device
         }
         DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.observeTorch(device) } }
     }
 
     /// Starts frame delivery for the current stream and discards pending frames from the previous receiver.
-    private func installReceiver(for start: CameraRequest? = nil) {
+    private func installReceiver(for start: CameraRequest, viewport: CGSize, previewEnabled: Bool) {
         receiver?.close()
-        let receiver = CameraFrameReceiver { [weak self, weak start] receiver, buffer in
+        let present: (CameraFrameReceiver, CVPixelBuffer) -> Void = { [weak self, weak start] receiver, buffer in
             guard let self = self, !self.closed, self.receiver === receiver else { return }
             self.output.present(buffer)
             if let start = start { self.finish(start, error: nil) }
         }
+        let receiver = CameraFrameReceiver(viewport: viewport, onPreview: previewEnabled ? present : nil)
         self.receiver = receiver
-        receiver.setRecognition(recognitionHandler, viewport: viewport)
+        receiver.setHandler(recognitionHandler)
         videoOutput?.setSampleBufferDelegate(receiver, queue: analysisQueue)
         configureOrientation()
     }
 
-    /// Starts the stream and completes when its first preview frame arrives.
-    func resumeCamera(completion: @escaping (Error?) -> Void) {
+    /// Waits for the first visible frame only when the capture has a preview.
+    func resumeCamera(previewEnabled: Bool, completion: @escaping (Error?) -> Void) {
         let request = beginRequest(completion)
         queue.async { [weak self, weak request] in
             guard let self = self, let request = request else { return }
-            guard request.active, !self.closed, let session = self.session else {
+            guard request.active, !self.closed, let session = self.session, let viewport = self.viewport else {
                 DispatchQueue.main.async {
                     self.finish(request, error: MlKitPluginError.cameraIsNotInitialized)
                 }
                 return
             }
-            self.installReceiver(for: request)
+            self.installReceiver(for: request, viewport: viewport, previewEnabled: previewEnabled)
             if !session.isRunning { session.startRunning() }
             if !session.isRunning {
                 DispatchQueue.main.async { self.finish(request, error: MlKitPluginError.initCameraError) }
+            } else if !previewEnabled {
+                DispatchQueue.main.async {
+                    guard request.active else { return }
+                    self.output.clear()
+                    self.finish(request, error: nil)
+                }
             }
         }
     }
@@ -240,6 +245,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
             var failure: Error?
             do {
                 try self.setCamera(settings.camera)
+                try self.configureStream(settings.stream)
                 self.updateGeometry(geometry)
                 self.setCropArea(settings.cropRect)
                 self.resetFocus()
@@ -252,15 +258,33 @@ final class CameraPreview: NSObject, CameraPreviewing {
         }
     }
 
-    /// Stops capture while retaining the most recent texture frame.
-    func pauseCamera(completion: @escaping () -> Void) {
+    /// Applies a format and its frame duration together on the session queue.
+    private func configureStream(_ stream: CameraStreamOptions) throws {
+        guard let session = session else { throw MlKitPluginError.cameraIsNotInitialized }
+        receiver?.close()
+        receiver = nil
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        try withCamera(message: "Failed to configure camera stream") { device in
+            if let format = stream.closestFormat(in: device.formats) {
+                device.activeFormat = format
+            }
+            let duration = stream.frameDuration(for: device.activeFormat)
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+        }
+    }
+
+    /// Stops capture and keeps the last frame only for a visible paused preview.
+    func pauseCamera(retainPreview: Bool, completion: @escaping () -> Void) {
         cancelPendingStart()
         receiver?.close()
         queue.async { [weak self] in
             self?.receiver?.close()
             if let session = self?.session, session.isRunning { session.stopRunning() }
             DispatchQueue.main.async {
-                self?.output.pause()
+                if retainPreview { self?.output.pause() }
+                else { self?.output.clear() }
                 completion()
             }
         }
@@ -299,7 +323,8 @@ final class CameraPreview: NSObject, CameraPreviewing {
     func focus(locked: Bool) throws {
         try withCamera(message: locked ? "Failed to lock camera focus" : "Failed to restore continuous camera focus") { camera in
             guard camera.supportsPointFocus else { return }
-            let dimensions = receiver?.latestSize ?? CGSize(width: 720, height: 1280)
+            guard let crop = crop, let viewport = viewport else { throw MlKitPluginError.cameraIsNotInitialized }
+            let dimensions = receiver?.latestSize ?? orientedSize(of: camera.activeFormat)
             let geometry = CameraFrameGeometry(source: dimensions, viewport: viewport)
             var point = geometry.normalizedPoint(CGPoint(x: (1 + crop.offsetX) / 2, y: (1 + crop.offsetY) / 2))
             if camera.position == .front { point.x = 1 - point.x }
@@ -318,19 +343,25 @@ final class CameraPreview: NSObject, CameraPreviewing {
         }
     }
 
+    /// Frame dimensions for focus before the first oriented buffer arrives.
+    private func orientedSize(of format: AVCaptureDevice.Format) -> CGSize {
+        let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        switch orientation {
+        case .portrait, .portraitUpsideDown: return CGSize(width: Int(size.height), height: Int(size.width))
+        default: return CGSize(width: Int(size.width), height: Int(size.height))
+        }
+    }
+
     /// Updates the normalized focus area.
     func setCropArea(_ cropRect: CropRect) {
-        sync {
-            crop = cropRect
-            receiver?.setRecognition(recognitionHandler, viewport: viewport)
-        }
+        sync { crop = cropRect }
     }
 
     /// Updates the viewport used to map preview coordinates into camera frames.
     func updateGeometry(_ size: CGSize) {
         sync {
             viewport = size
-            receiver?.setRecognition(recognitionHandler, viewport: viewport)
+            receiver?.setRecognition(recognitionHandler, viewport: size)
         }
     }
 

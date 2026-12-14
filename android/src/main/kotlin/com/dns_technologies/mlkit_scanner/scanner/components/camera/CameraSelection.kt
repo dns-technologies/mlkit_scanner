@@ -1,7 +1,7 @@
 package com.dns_technologies.mlkit_scanner.scanner.components.camera
 
 import com.dns_technologies.mlkit_scanner.PluginError
-import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.optionalBoolean
+import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireBoolean
 import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireInt
 
 /**
@@ -11,13 +11,13 @@ import com.dns_technologies.mlkit_scanner.utils.ArgumentUtils.requireInt
  * @property id Opaque identifier of the selected lens.
  * @property isLogical Whether the selection represents an entire group of lenses.
  */
-data class CameraSelection(val position: Int, val id: String, val isLogical: Boolean = false) {
+data class CameraSelection(val position: Int, val id: String, val isLogical: Boolean) {
     /** Encodes the camera for the platform channel. */
     fun toMap(): Map<String, Any> = buildMap {
         put("position", position)
         put("id", id)
         put("type", UNKNOWN_TYPE)
-        if (isLogical) put("isLogical", true)
+        put("isLogical", isLogical)
     }
 
     companion object {
@@ -33,7 +33,7 @@ data class CameraSelection(val position: Int, val id: String, val isLogical: Boo
             val position = values.requireInt("position")
             val id = values["id"] as? String
             if (position !in BACK..FRONT || id.isNullOrBlank()) throw PluginError.InvalidArguments
-            return CameraSelection(position, id, values.optionalBoolean("isLogical") ?: false)
+            return CameraSelection(position, id, values.requireBoolean("isLogical"))
         }
     }
 }

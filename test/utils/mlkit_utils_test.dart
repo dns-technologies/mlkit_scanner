@@ -100,7 +100,7 @@ void main() {
       expect(cameras.first.id, '3');
       expect(cameras.first.type, CameraType.unknown);
       expect(cameras.last.position, CameraPosition.front);
-      expect(cameras.last.selection, {'position': 2, 'id': '1', 'type': 6});
+      expect(cameras.last.selection, {'position': 2, 'id': '1', 'type': 6, 'isLogical': false});
     });
 
     test('getAvailableCameras delegates to the channel and decodes iOS values', () async {

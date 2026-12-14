@@ -49,7 +49,7 @@ void main() {
 
     final channel = MlKitChannel();
     final commands = <String, Future<void> Function()>{
-      'stopCamera': () => channel.stopCamera(captureId: 'capture'),
+      'stopCamera': () => channel.stopCamera(captureId: 'capture', retainPreview: true),
       'capture': () => channel.capture(viewId: 42, configuration: testConfiguration, captureId: 'capture', geometry: const Size(100, 100)),
       'updateCameraSettings': () => channel.updateCameraSettings(captureId: 'capture', torchEnabled: true),
       'setScanDelay': () => channel.setScanDelay(0, captureId: 'capture'),

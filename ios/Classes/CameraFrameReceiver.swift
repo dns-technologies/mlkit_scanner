@@ -10,9 +10,9 @@ final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferD
     /// Recognition handler for newly admitted frames.
     private var recognition: RecognitionHandler?
     /// Preview dimensions for mapping newly admitted frames to the visible area.
-    private var viewport = CGSize(width: 1, height: 1)
+    private var viewport: CGSize
     /// Dimensions of the most recent camera buffer in pixels.
-    private var size = CGSize(width: 720, height: 1280)
+    private var size: CGSize?
     /// Most recent preview buffer awaiting delivery on the main thread.
     private var pendingBuffer: CVPixelBuffer?
     /// Serial queue for recognition submission, independent of preview delivery.
@@ -20,9 +20,9 @@ final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferD
     /// Whether a recognition submission is queued or running.
     private var analyzing = false
     /// Called on the main thread with this receiver and the latest available preview buffer.
-    private let onPreview: (CameraFrameReceiver, CVPixelBuffer) -> Void
+    private let onPreview: ((CameraFrameReceiver, CVPixelBuffer) -> Void)?
     /// Latest received frame dimensions.
-    var latestSize: CGSize {
+    var latestSize: CGSize? {
         lock.lock()
         defer {
             lock.unlock()
@@ -30,7 +30,8 @@ final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferD
         return size
     }
 
-    init(onPreview: @escaping (CameraFrameReceiver, CVPixelBuffer) -> Void) {
+    init(viewport: CGSize, onPreview: ((CameraFrameReceiver, CVPixelBuffer) -> Void)?) {
+        self.viewport = viewport
         self.onPreview = onPreview
         super.init()
     }
@@ -68,8 +69,8 @@ final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferD
             return
         }
         size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
-        let schedule = pendingBuffer == nil
-        pendingBuffer = buffer
+        let schedule = onPreview != nil && pendingBuffer == nil
+        if onPreview != nil { pendingBuffer = buffer }
         let handler = analyzing ? nil : recognition
         if handler != nil { analyzing = true }
         let viewport = self.viewport
@@ -97,6 +98,6 @@ final class CameraFrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferD
         let buffer = pendingBuffer
         pendingBuffer = nil
         lock.unlock()
-        if let buffer = buffer { onPreview(self, buffer) }
+        if let buffer = buffer { onPreview?(self, buffer) }
     }
 }

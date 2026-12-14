@@ -18,6 +18,55 @@ void main() => group('$ScannerRuntime', () {
     setUp(() => h = RuntimeHarness());
     tearDown(() => h.dispose());
 
+    test('rapid changes wait for the physical stop and apply only the latest settings', () async {
+      final a = h.controller(scanning: true);
+      a.applyConfiguration(testConfiguration.copyWith(scanEnabled: true, previewEnabled: false));
+      await a.capture();
+      final first = h.leases[a.id];
+      final stopped = Completer<void>();
+      h.handler = (call) async {
+        if (call.method == 'pauseCameraMethod') await stopped.future;
+        return null;
+      };
+      h.calls.clear();
+      await a.configure(scanEnabled: false);
+      await RuntimeHarness.flush();
+      await a.configure(scanEnabled: true);
+      await a.configure(zoomRatio: 2);
+      await RuntimeHarness.flush();
+      expect(h.methods, ['pauseCameraMethod']);
+      stopped.complete();
+      await RuntimeHarness.flush();
+      expect(h.methods, ['pauseCameraMethod', 'capture']);
+      expect(h.leases[a.id], isNot(first));
+      expect(h.calls.last.arguments['configuration']['zoomRatio'], 2);
+      expect(a.canFocus, isTrue);
+    });
+
+    test('switching off during restart stops the replacement stream and backgrounding does not stop it twice', () async {
+      final a = h.controller();
+      const idle = ScannerConfiguration(camera: testCamera, previewEnabled: false);
+      await a.capture();
+      a.applyConfiguration(idle);
+      await RuntimeHarness.flush();
+      expect(a.captureState.value, ScannerCaptureState.idle);
+      expect(a.canFocus, isFalse);
+      h.calls.clear();
+      final started = Completer<void>();
+      h.handler = (call) async {
+        if (call.method == 'capture') await started.future;
+        return null;
+      };
+      await a.configure(scanEnabled: true);
+      await RuntimeHarness.flush();
+      await a.configure(scanEnabled: false);
+      started.complete();
+      await RuntimeHarness.flush();
+      expect(a.captureState.value, ScannerCaptureState.idle);
+      await a.suspend();
+      expect(h.methods, ['capture', 'pauseCameraMethod', 'release']);
+    });
+
     test('camera updates send only changed settings in one call scoped to the current lease', () async {
       final a = h.controller();
       await h.runtime.capture(a);
@@ -514,7 +563,7 @@ void main() => group('$ScannerRuntime', () {
       await controller.configure(cameraPaused: true, zoomRatio: 2);
       await RuntimeHarness.flush();
       expect(h.calls, isEmpty);
-      await controller.configure(zoomRatio: 3);
+      await controller.configure(cameraPaused: false, zoomRatio: 3);
       frame.complete();
       await RuntimeHarness.flush();
 
@@ -973,8 +1022,7 @@ void main() => group('$ScannerRuntime', () {
       await a.configure(cameraPaused: true);
       await RuntimeHarness.flush();
       expect(h.runtime.isCurrent(a), isTrue);
-      expect(h.methods, contains('cancelScan'));
-      expect(h.methods, isNot(contains('pauseCameraMethod')));
+      expect(h.methods, ['pauseCameraMethod', 'unsubscribePreview']);
       expect(h.methods, isNot(contains('release')));
       expect(h.methods, isNot(contains('disposeScanner')));
       await h.event(a.id, 'paused', subscriptionId: oldSubscription);
@@ -982,10 +1030,9 @@ void main() => group('$ScannerRuntime', () {
       await h.resumeVisible(a);
       await RuntimeHarness.flush();
       expect(h.runtime.isCurrent(a), isTrue);
-      expect(h.leases[a.id], lease);
-      expect(h.scans[lease], isNot(oldSubscription));
-      expect(h.methods, isNot(contains('capture')));
-      expect(h.methods, isNot(contains('capture')));
+      expect(h.leases[a.id], isNot(lease));
+      expect(h.scans[h.leases[a.id]], isNot(oldSubscription));
+      expect(h.methods, ['pauseCameraMethod', 'unsubscribePreview', 'subscribePreview', 'capture']);
       expect(h.methods, isNot(contains('updateCameraSettings')));
       expect(a.configuration.zoomRatio, 3);
       await h.event(a.id, 'stale', subscriptionId: oldSubscription);
@@ -1071,7 +1118,7 @@ void main() => group('$ScannerRuntime', () {
       });
     }
 
-    test('manual pause applies controls to the retained capture before resume', () async {
+    test('manual pause defers controls until a single capture on resume', () async {
       final a = h.controller(scanning: true);
       await h.runtime.capture(a);
       await a.configure(cameraPaused: true);
@@ -1079,24 +1126,19 @@ void main() => group('$ScannerRuntime', () {
       h.calls.clear();
       await a.configure(zoomRatio: 3, torchEnabled: true, cropRect: const CropRect(scaleWidth: .5), scanDelay: 200);
       await RuntimeHarness.flush();
-      expect(h.methods, ['updateCameraSettings']);
-      expect(h.calls.single.arguments, containsPair('torchEnabled', true));
-      expect(h.calls.single.arguments, containsPair('cropRect', const CropRect(scaleWidth: .5).toJson()));
-      expect(h.methods, isNot(contains('startScan')));
-      expect(h.methods, isNot(contains('capture')));
-      for (final call in h.calls) {
-        expect(call.arguments, containsPair('captureId', h.leases[a.id]));
-      }
-      expect(h.calls.singleWhere((call) => call.method == 'updateCameraSettings').arguments, containsPair('zoomRatio', 3.0));
-      h.calls.clear();
+      expect(h.calls, isEmpty);
       await h.resumeVisible(a);
       await RuntimeHarness.flush();
-      expect(h.methods, ['startScan']);
-      expect(h.calls.singleWhere((call) => call.method == 'startScan').arguments, containsPair('delay', 200));
+      expect(h.methods, ['subscribePreview', 'capture']);
+      final settings = h.calls.last.arguments['configuration'];
+      expect(settings, containsPair('zoomRatio', 3.0));
+      expect(settings, containsPair('torchEnabled', true));
+      expect(settings, containsPair('cropRect', const CropRect(scaleWidth: .5).toJson()));
+      expect(h.calls.last.arguments, containsPair('delay', 200));
     });
 
     for (final scanning in [false, true]) {
-      test('paused pending control retains the latest scanning intent ($scanning)', () async {
+      test('pause during a pending control retains the latest scanning intent ($scanning)', () async {
         final results = <Barcode>[];
         final a = h.controller(scanning: true, onScan: results.add);
         await h.runtime.capture(a);
@@ -1109,23 +1151,23 @@ void main() => group('$ScannerRuntime', () {
           if (call.method == 'updateCameraSettings') await zoom.future;
           return null;
         };
-        await a.configure(cameraPaused: true);
-        await RuntimeHarness.flush();
         h.calls.clear();
         await a.configure(zoomRatio: 3);
         await RuntimeHarness.flush();
         expect(h.methods, ['updateCameraSettings']);
-        await a.configure(scanEnabled: !scanning);
+        await a.configure(cameraPaused: true, scanEnabled: !scanning);
         await a.configure(scanEnabled: scanning, scanDelay: 250, torchEnabled: true);
         await h.event(a.id, 'paused', subscriptionId: subscription);
         expect(results, isEmpty);
         zoom.complete();
         await RuntimeHarness.flush();
-        expect(h.methods, ['updateCameraSettings', 'updateCameraSettings']);
+        expect(h.methods, ['updateCameraSettings', 'pauseCameraMethod', 'unsubscribePreview']);
         h.calls.clear();
         await h.resumeVisible(a);
         await RuntimeHarness.flush();
-        expect(h.methods, scanning ? ['startScan'] : isEmpty);
+        expect(h.methods, ['subscribePreview', 'capture']);
+        expect(h.calls.last.arguments['subscriptionId'], scanning ? isNotNull : isNull);
+        expect(h.calls.last.arguments['configuration'], containsPair('torchEnabled', true));
         if (scanning) {
           expect(h.calls.last.arguments, containsPair('delay', 250));
           await h.event(a.id, 'old', subscriptionId: subscription);
@@ -1154,36 +1196,44 @@ void main() => group('$ScannerRuntime', () {
         await a.configure(cameraPaused: !resumeBeforeCopy, zoomRatio: 3, torchEnabled: false);
         frame.complete();
         await RuntimeHarness.flush();
-        expect(h.methods, ['updateCameraSettings']);
-        expect(h.calls.single.arguments, containsPair('zoomRatio', 3.0));
+        if (resumeBeforeCopy) {
+          expect(h.methods, ['updateCameraSettings']);
+          expect(h.calls.single.arguments, containsPair('zoomRatio', 3.0));
+        } else {
+          expect(h.methods, ['pauseCameraMethod', 'unsubscribePreview']);
+          await h.resumeVisible(a);
+          await RuntimeHarness.flush();
+          expect(h.calls.last.arguments['configuration'], containsPair('zoomRatio', 3.0));
+        }
       });
     }
 
-    test('resume during pending pause cancellation restarts recognition', () async {
+    test('resume during a pending camera stop waits and restarts recognition', () async {
       final a = h.controller(scanning: true);
       await h.runtime.capture(a);
       final lease = h.leases[a.id];
       final oldSubscription = h.scans[lease];
       final cancellation = Completer<void>();
       h.handler = (call) async {
-        if (call.method == 'cancelScan') await cancellation.future;
+        if (call.method == 'pauseCameraMethod') await cancellation.future;
         return null;
       };
       h.calls.clear();
       await a.configure(cameraPaused: true);
       await RuntimeHarness.flush();
-      expect(h.methods, contains('cancelScan'));
+      expect(h.methods, ['pauseCameraMethod']);
       await h.resumeVisible(a);
+      await RuntimeHarness.flush();
+      expect(h.methods, ['pauseCameraMethod']);
       cancellation.complete();
       await RuntimeHarness.flush();
       expect(h.runtime.isCurrent(a), isTrue);
-      expect(h.leases[a.id], lease);
-      expect(h.methods, contains('startScan'));
-      expect(h.scans[lease], isNot(oldSubscription));
-      expect(h.methods, isNot(contains('capture')));
+      expect(h.leases[a.id], isNot(lease));
+      expect(h.methods.last, 'capture');
+      expect(h.scans[h.leases[a.id]], isNot(oldSubscription));
     });
 
-    test('manual pause during startup lets activation finish without recognition', () async {
+    test('manual pause during startup stops the camera when activation finishes', () async {
       final start = Completer<void>();
       h.handler = (call) async {
         if (call.method == 'capture') await start.future;
@@ -1199,18 +1249,17 @@ void main() => group('$ScannerRuntime', () {
       await RuntimeHarness.flush();
       expect(h.runtime.isCurrent(a), isTrue);
       expect(a.configuration.cameraPaused, isTrue);
-      expect(h.methods, isNot(contains('pauseCameraMethod')));
+      expect(h.methods, contains('pauseCameraMethod'));
       expect(h.methods, isNot(contains('release')));
       expect(h.methods, isNot(contains('startScan')));
       h.calls.clear();
       await h.resumeVisible(a);
       await RuntimeHarness.flush();
-      expect(h.leases[a.id], lease);
-      expect(h.methods, contains('startScan'));
-      expect(h.methods, isNot(contains('capture')));
+      expect(h.leases[a.id], isNot(lease));
+      expect(h.methods, ['subscribePreview', 'capture']);
     });
 
-    test('paused owner hands off capture without physically pausing the camera', () async {
+    test('paused owner hands off capture without a second physical stop', () async {
       final valuesA = <Barcode>[];
       final valuesB = <Barcode>[];
       final a = h.controller(scanning: true, onScan: valuesA.add);
@@ -1224,7 +1273,7 @@ void main() => group('$ScannerRuntime', () {
       await h.runtime.capture(b);
       expect(h.runtime.isCurrent(a), isFalse);
       expect(h.runtime.isCurrent(b), isTrue);
-      expect(h.methods, isNot(contains('pauseCameraMethod')));
+      expect(h.methods.where((method) => method == 'pauseCameraMethod'), hasLength(1));
       expect(h.calls.singleWhere((call) => call.method == 'release').arguments, containsPair('captureId', leaseA));
       await h.event(a.id, 'stale A', captureId: leaseA, subscriptionId: scanA);
       await h.event(b.id, 'active B');
@@ -1299,7 +1348,7 @@ void main() => group('$ScannerRuntime', () {
       await runtime.dispose();
     });
 
-    testWidgets('manual pause expires on its original deadline despite control updates', (tester) async {
+    testWidgets('only release starts the shutdown delay after a long manual pause', (tester) async {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
       MLKitUtils.cameraShutdownDelay = const Duration(milliseconds: 500);
@@ -1313,18 +1362,25 @@ void main() => group('$ScannerRuntime', () {
       await controller.configure(zoomRatio: 3);
       await tester.pump(const Duration(milliseconds: 99));
       expect(calls.where((c) => c.method == 'disposeScanner'), isEmpty);
-      await tester.pump(const Duration(milliseconds: 1));
-      await tester.pump();
-      expect(calls.where((c) => c.method == 'disposeScanner'), hasLength(1));
-      expect(runtime.isCurrent(controller), isFalse);
       await controller.configure(zoomRatio: 4);
-      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(minutes: 5));
+      expect(runtime.isCurrent(controller), isTrue);
+      expect(calls.where((c) => c.method == 'pauseCameraMethod'), hasLength(1));
+      expect(calls.where((c) => c.method == 'updateCameraSettings'), isEmpty);
       expect(calls.where((c) => c.method == 'capture'), hasLength(1));
+      await controller.release();
+      await tester.pump(const Duration(milliseconds: 499));
+      expect(calls.where((c) => c.method == 'disposeScanner'), isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(calls.where((c) => c.method == 'disposeScanner'), hasLength(1));
       controller.dispose();
       await runtime.dispose();
     });
 
-    testWidgets('resuming before pause expiry keeps the same capture', (tester) async {
+    testWidgets('repeated pauses retain resources even with a zero shutdown delay', (tester) async {
+      final original = MLKitUtils.cameraShutdownDelay;
+      addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
+      MLKitUtils.cameraShutdownDelay = Duration.zero;
       final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
@@ -1335,16 +1391,17 @@ void main() => group('$ScannerRuntime', () {
       await controller.configure(cameraPaused: false);
       await tester.pump(const Duration(seconds: 1));
       expect(calls.where((c) => c.method == 'disposeScanner'), isEmpty);
-      expect(calls.where((c) => c.method == 'capture'), hasLength(1));
+      expect(calls.where((c) => c.method == 'capture'), hasLength(2));
       await controller.configure(cameraPaused: true);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
-      expect(calls.where((c) => c.method == 'disposeScanner'), hasLength(1));
+      expect(calls.where((c) => c.method == 'pauseCameraMethod'), hasLength(2));
+      expect(calls.where((c) => c.method == 'disposeScanner'), isEmpty);
       controller.dispose();
       await runtime.dispose();
     });
 
-    testWidgets('a new unpaused owner cancels the previous owners pause timeout', (tester) async {
+    testWidgets('a new owner reuses resources from a paused scanner', (tester) async {
       final a = BarcodeScannerController(configuration: testConfiguration);
       final b = BarcodeScannerController(configuration: testConfiguration);
       a.initialize();
@@ -1365,7 +1422,7 @@ void main() => group('$ScannerRuntime', () {
       await runtime.dispose();
     });
 
-    testWidgets('manual pause expires even while initial activation is pending', (tester) async {
+    testWidgets('manual pause preserves resources while initial activation is pending', (tester) async {
       final activation = Completer<void>();
       handler = (call) async {
         switch (call.method) {
@@ -1383,12 +1440,13 @@ void main() => group('$ScannerRuntime', () {
       await controller.configure(cameraPaused: true);
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
-      await capture;
-      expect(calls.where((c) => c.method == 'disposeScanner'), hasLength(1));
-      expect(runtime.isCurrent(controller), isFalse);
+      expect(calls.where((c) => c.method == 'disposeScanner'), isEmpty);
+      expect(runtime.isCurrent(controller), isTrue);
       activation.complete();
       await tester.pump();
-      expect(controller.captureState.value, ScannerCaptureState.released);
+      await capture;
+      expect(controller.captureState.value, ScannerCaptureState.idle);
+      expect(calls.where((c) => c.method == 'pauseCameraMethod'), hasLength(1));
       expect(calls.where((c) => c.method == 'startScan'), isEmpty);
       controller.dispose();
       await runtime.dispose();
@@ -1406,10 +1464,9 @@ void main() => group('$ScannerRuntime', () {
         if (call.method == 'subscribePreview') return {'description': null};
         return null;
       };
-      await controller.configure(cameraPaused: true);
+      await controller.release();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
-      await controller.configure(cameraPaused: false);
       final resumed = runtime.capture(controller);
       await tester.pump();
       await controller.configure(cameraPaused: true);

@@ -1,8 +1,9 @@
 package com.dns_technologies.mlkit_scanner
 
-import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testCamera
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.cropArguments
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.fullCrop
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testConfiguration
 import com.dns_technologies.mlkit_scanner.ErrorAssertions.verifyError
-import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
@@ -14,7 +15,6 @@ import android.util.Size
 import com.dns_technologies.mlkit_scanner.permissions.PermissionGateway
 import com.dns_technologies.mlkit_scanner.scanner.CaptureLease
 import com.dns_technologies.mlkit_scanner.scanner.Scanner
-import com.dns_technologies.mlkit_scanner.scanner.ScannerConfiguration
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewState
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Rect
@@ -275,8 +275,8 @@ internal class MlkitScannerPluginTest {
         fun `SetCropArea applies arguments without view or subscription identifiers`() = runBlocking<Unit> {
             val scanner = controls.scanner
             val reply = mock(MethodChannel.Result::class.java)
-            executeControl(MethodCall("setCropAreaMethod", mapOf("cropRect" to mapOf("scaleWidth" to 0.5))), reply)
-            verify(scanner).setCropArea(com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect(scaleWidth = 0.5))
+            executeControl(MethodCall("setCropAreaMethod", mapOf("cropRect" to (cropArguments + ("scaleWidth" to 0.5)))), reply)
+            verify(scanner).setCropArea(fullCrop.copy(scaleWidth = 0.5))
             verify(reply).success(true)
         }
 
@@ -316,10 +316,10 @@ internal class MlkitScannerPluginTest {
             val scanner = controls.scanner
             val reply = mock(MethodChannel.Result::class.java)
             executeControl(MethodCall("updateCameraSettings", mapOf(
-                "zoomRatio" to 2.5, "torchEnabled" to true, "cropRect" to mapOf("scaleWidth" to 0.5),
+                "zoomRatio" to 2.5, "torchEnabled" to true, "cropRect" to (cropArguments + ("scaleWidth" to 0.5)),
             )), reply)
             val order = inOrder(scanner, reply)
-            order.verify(scanner).setCropArea(RecognizeVisorCropRect(scaleWidth = 0.5))
+            order.verify(scanner).setCropArea(fullCrop.copy(scaleWidth = 0.5))
             order.verify(scanner).setZoomRatio(2.5F)
             order.verify(scanner).setTorch(true)
             order.verify(reply).success(true)
@@ -403,9 +403,9 @@ internal class MlkitScannerPluginTest {
             doAnswer { throw PluginError.CameraIsNotInitialized }.`when`(scanner).setZoomRatio(2.0F)
             val reply = mock(MethodChannel.Result::class.java)
             executeControl(MethodCall("updateCameraSettings", mapOf(
-                "cropRect" to mapOf("scaleWidth" to 0.5), "zoomRatio" to 2.0, "torchEnabled" to true,
+                "cropRect" to (cropArguments + ("scaleWidth" to 0.5)), "zoomRatio" to 2.0, "torchEnabled" to true,
             )), reply)
-            verify(scanner).setCropArea(RecognizeVisorCropRect(scaleWidth = 0.5))
+            verify(scanner).setCropArea(fullCrop.copy(scaleWidth = 0.5))
             verify(scanner, never()).setTorch(true)
             verifyError(reply, PluginError.CameraIsNotInitialized)
             verifyNoMoreInteractions(reply)
@@ -513,7 +513,7 @@ internal class MlkitScannerPluginTest {
 
             assertEquals(0, capture.replies)
             verify(f.scanner, never()).select(lease.consumer)
-            verify(f.scanner, never()).capture(ScannerConfiguration(camera = testCamera))
+            verify(f.scanner, never()).capture(testConfiguration)
             disposal.complete(Unit)
 
             assertEquals(1, disposing.replies)
@@ -522,13 +522,13 @@ internal class MlkitScannerPluginTest {
             assertNull(capture.error)
             assertEquals(2, lease.consumer.viewId)
             verify(f.scanner).select(lease.consumer)
-            verify(f.scanner).capture(ScannerConfiguration(camera = testCamera))
+            verify(f.scanner).capture(testConfiguration)
         }
 
         @Test fun `pause succeeds before hardware allocation`() {
             val f = TexturePluginFixture(); f.set("scanner", null)
             val lease = f.open(1)
-            val reply = f.call("pauseCameraMethod", mapOf("captureId" to lease))
+            val reply = f.call("pauseCameraMethod", mapOf("captureId" to lease, "retainPreview" to true))
             assertNull(reply.error); assertEquals(1, reply.replies)
         }
     }
@@ -672,11 +672,11 @@ internal class MlkitScannerPluginTest {
             val f = TexturePluginFixture()
             val old = f.open(1); val current = f.open(2)
             clearInvocations(f.scanner)
-            val reply = f.call("pauseCameraMethod", mapOf("captureId" to old))
+            val reply = f.call("pauseCameraMethod", mapOf("captureId" to old, "retainPreview" to true))
             assertEquals(PluginError.CameraSessionDisposed.errorCode, reply.error)
             verifyNoInteractions(f.scanner)
-            assertNull(f.call("pauseCameraMethod", mapOf("captureId" to current)).error)
-            verify(f.scanner).pauseCamera()
+            assertNull(f.call("pauseCameraMethod", mapOf("captureId" to current, "retainPreview" to true)).error)
+            verify(f.scanner).pauseCamera(true)
         }
         @Test fun `late close of an old lease leaves current lease valid`() {
             val f = TexturePluginFixture(); val a = f.open(1); val b = f.open(2)
@@ -761,7 +761,7 @@ internal class MlkitScannerPluginTest {
             assertEquals("second", lease.activeSubscriptionId)
             verify(f.scanner).pauseScan()
             verify(f.scanner).startScan(0)
-            verify(f.scanner, never()).pauseCamera()
+            verify(f.scanner, never()).pauseCamera(true)
         }
 
     }

@@ -12,15 +12,21 @@ import kotlinx.coroutines.Job
  * Provides time-based frame throttling, exclusive frame processing and thread-safe resource
  * disposal to every implementation.
  *
+ * @param barcodeFormats Format mask of the initial capture.
+ * @param delay Cooldown in milliseconds after a successful recognition.
  * @param currentTimeMs Monotonic clock used by the analysis throttle.
  */
 abstract class ImageBarcodeAnalyzer
-protected constructor(currentTimeMs: () -> Long = android.os.SystemClock::elapsedRealtime) {
+protected constructor(
+    barcodeFormats: Int,
+    delay: Int,
+    currentTimeMs: () -> Long = android.os.SystemClock::elapsedRealtime,
+) {
     /** Format mask published by the current capture before frame delivery resumes. */
-    @Volatile internal var barcodeFormats: Int = 0
+    @Volatile internal var barcodeFormats: Int = barcodeFormats
 
     /** Monotonic cooldown gate accessed by the exclusive analysis invocation. */
-    private val frameAnalysisGate = FrameAnalysisGate(0, currentTimeMs)
+    private val frameAnalysisGate = FrameAnalysisGate(delay, currentTimeMs)
     /** Protects analysis ownership and deferred disposal decisions. */
     private val lifecycleLock = Any()
     // Guarded by lifecycleLock. Recognition and resource cleanup never hold this lock.

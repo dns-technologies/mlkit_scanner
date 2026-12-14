@@ -2,7 +2,10 @@
 
 See [Migration from the controller API](README.md#migration-from-the-controller-api) for migration from 0.6.0.
 
+- Add per-scanner `fps` (30 by default) and `resolution` (1280×720 by default) for preview and recognition. Set `previewEnabled: false` to scan with overlays and focus on a black background.
+- Stop the camera when both preview and recognition are disabled. Retain scanner resources until capture release.
 - Keep camera selection per capture. Set `allowLensSwitching` to `false` to pin the main lens of a camera group on Android and iOS. Individual lenses stay fixed.
+- Expose frame rate targets per camera and lens through `Camera.fpsRanges` and `Camera.supportedFpsFor(resolution)`. The example updates its FPS controls when the camera, lens or resolution changes.
 - Expose torch, point focus and zoom capabilities on `Camera`. Unsupported torch and focus requests are ignored by default. Enable `MLKitUtils.throwOnUnsupportedCameraFeatures` to receive errors through `onError`.
 - Add `BarcodeScanner.maskBuilder`, `BarcodeScanner.visorBuilder` and `BarcodeScanner.focusBuilder` to customize the dimming mask, recognition guide and focus feedback independently. Return `const SizedBox.shrink()` to hide a layer while preserving recognition and focus gestures.
 - Custom focus widgets receive the focus point, requested mode and gesture sequence number. Only the default `ScannerFocus` widget runs the pulse and lock animations.
@@ -24,9 +27,9 @@ See [Migration from the controller API](README.md#migration-from-the-controller-
 - Map all native failures to `ScannerException` subtypes on Android and iOS, including methods returning values. Preserve unknown codes in `UnknownScannerException`, expose diagnostics through `message` and `stacktrace` without a separate native cause API, and retain known iOS error categories during camera controls and startup.
 - Validate zoom, crop and scan delay before applying settings; report invalid configuration through `onError` and allow corrected settings on the same widget.
 - Keep the camera session alive beneath dropdowns and dialogs while suspending recognition; transfer ownership when a modal contains another scanner.
-- Add `MLKitUtils.cameraShutdownDelay` (300 ms by default): release camera, analyzer and texture resources after capture is released or manually paused. Keep streaming without recognition during the grace period; resume cancels shutdown, while hidden registrations and paused control updates do not extend it. Backgrounding the app stops camera work immediately.
+- Add `MLKitUtils.cameraShutdownDelay` (300 ms by default) for disposing scanner resources after capture release. A new capture cancels shutdown. Backgrounding the app stops camera work immediately.
 - Keep a new paused scanner idle until resume, even when it replaces a scanner with a live camera.
-- Make `cameraPaused` retain the widget's image and settings. Apply controls while the capture remains warm; after shutdown, retain updates for a fresh startup on resume. Recognition resumes only when `scanning` is enabled.
+- Freeze the last visible frame on `cameraPaused` and stop both streaming and recognition. Retain scanner resources throughout the pause and apply the latest settings on resume.
 - Preserve each widget's own preview across pause and navigation, including cold restarts. Await pending image copies before camera handoff or disposal, and release saved images when live preview resumes or the widget is disposed.
 - Show live shared preview during capture handoff and settings updates; hide missing, starting or stopped output behind a black cover until streaming begins.
 - Fix capture, release and pause/resume races, including cancelled captures waiting for hardware shutdown; reject late scan and torch events from previous owners.

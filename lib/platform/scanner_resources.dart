@@ -25,11 +25,23 @@ class ScannerResources {
   /// Read-only metadata for the current texture, or null while no output is available.
   ValueListenable<ScannerPreviewDescription?> get preview => _preview;
 
-  /// Whether a native preview subscription is starting or already active.
-  bool get allocated => _subscription != null;
+  /// Whether this runtime owns camera resources, including an analysis-only capture.
+  bool get allocated => _allocated;
+  bool _allocated = false;
+
+  /// Whether a preview subscription is starting or active.
+  bool get previewEnabled => _subscription != null;
 
   /// Opens the shared preview. Concurrent callers share the result and may retry after failure.
-  Future<void> open() async {
+  Future<void> open({required bool previewEnabled}) async {
+    _allocated = true;
+    if (!previewEnabled) {
+      final current = _subscription;
+      _subscription = null;
+      _preview.value = null;
+      await current?.close();
+      return;
+    }
     final current = _subscription ??= _PreviewSubscription(_channel, _preview);
     try {
       await current.opened;
@@ -63,6 +75,7 @@ class ScannerResources {
 
   /// Withdraws metadata immediately and waits for outgoing frame copies.
   Future<void> close() async {
+    _allocated = false;
     final current = _subscription;
     _subscription = null;
     final closing = current?.close();

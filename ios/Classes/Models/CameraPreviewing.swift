@@ -42,11 +42,11 @@ protocol CameraPreviewing: AnyObject {
     /// Applies autofocus and exposure modes at the recognition-area center.
     func focus(locked: Bool) throws
 
-    /// Starts the stream and completes when its first preview frame arrives.
-    func resumeCamera(completion: @escaping (Error?) -> Void)
+    /// Starts the stream, waiting for the first visible frame only when preview is enabled.
+    func resumeCamera(previewEnabled: Bool, completion: @escaping (Error?) -> Void)
 
-    /// Stops capture while retaining the most recent preview frame.
-    func pauseCamera(completion: @escaping () -> Void)
+    /// Stops capture and keeps the last frame only for a visible paused preview.
+    func pauseCamera(retainPreview: Bool, completion: @escaping () -> Void)
 
     /// Applies an absolute zoom factor to the selected camera.
     func setZoomRatio(_ value: Double) throws

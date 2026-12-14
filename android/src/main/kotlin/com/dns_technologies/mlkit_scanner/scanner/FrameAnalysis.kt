@@ -20,7 +20,7 @@ internal class FrameAnalysis(
     /** Owned recognition backend shared across scans and released during disposal. */
     private val analyzer: ImageBarcodeAnalyzer,
     /** Supplies the latest normalized crop on the analysis worker, or null for the full preview. */
-    private val cropArea: () -> RecognizeVisorCropRect?,
+    private val cropArea: () -> RecognizeVisorCropRect,
 ) {
     /** Lazily allocated worker shared by camera frame callbacks. */
     private var analysisExecutor: ExecutorService? = null
@@ -92,7 +92,7 @@ internal class FrameAnalysis(
     private fun analyzeFrame(frame: CameraFrame, activeScan: Job) {
         if (!activeScan.isActive) return
         val area = cropArea()
-        val source = if (frame.mirrored && area != null) area.copy(centerOffsetX = -area.centerOffsetX) else area
+        val source = if (frame.mirrored) area.copy(centerOffsetX = -area.centerOffsetX) else area
         val cropRect = scanAreaState.resolve(frame, source)
         if (cropRect.isEmpty) return
         val result = analyzer.analyze(frame, cropRect, activeScan) ?: return

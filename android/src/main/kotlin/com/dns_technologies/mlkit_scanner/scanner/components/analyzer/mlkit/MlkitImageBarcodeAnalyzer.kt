@@ -21,6 +21,8 @@ import com.google.mlkit.vision.common.InputImage
  */
 class MlkitImageBarcodeAnalyzer
 internal constructor(
+    barcodeFormats: Int,
+    delay: Int,
     /** Creates a recognizer for a capture's format mask. */
     private val scannerFactory: (Int) -> BarcodeScanner,
     currentTimeMs: () -> Long,
@@ -29,12 +31,14 @@ internal constructor(
     /** Constructs an ML Kit image from the currently borrowed NV21 bytes. */
     private val fromByteArray: (ByteArray, Int, Int, Int, Int) -> InputImage =
         InputImage::fromByteArray,
-) : ImageBarcodeAnalyzer(currentTimeMs) {
+) : ImageBarcodeAnalyzer(barcodeFormats, delay, currentTimeMs) {
     /** Owned ML Kit recognizer shared across frames until the selected formats change. */
     private var barcodeScanner: ConfiguredBarcodeScanner? = null
 
-    constructor() :
+    constructor(barcodeFormats: Int, delay: Int) :
         this(
+            barcodeFormats = barcodeFormats,
+            delay = delay,
             scannerFactory = { formats ->
                 if (formats == 0) BarcodeScanning.getClient()
                 else BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(formats).build())

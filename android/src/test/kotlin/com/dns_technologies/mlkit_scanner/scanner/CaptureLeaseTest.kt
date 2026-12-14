@@ -3,6 +3,7 @@ package com.dns_technologies.mlkit_scanner.scanner
 import com.dns_technologies.mlkit_scanner.PluginError
 import com.dns_technologies.mlkit_scanner.TexturePluginFixture
 import android.os.Looper
+import android.util.Size
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -15,8 +16,10 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 internal class CaptureLeaseTest {
+    private val viewport = Size(320, 480)
+
     @Test fun `closing capture cancels pending operation and completes reply exactly once`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         val result = TexturePluginFixture.Reply()
         val cancelled = CompletableDeferred<Unit>()
         lease.launchCapture(result) {
@@ -36,7 +39,7 @@ internal class CaptureLeaseTest {
         assertEquals(1, result.replies)
     }
     @Test fun `closing capture revokes its scan subscription`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         lease.startScan("1", 0)
         lease.activateScan {}
         assertEquals("1", lease.activeSubscriptionId)
@@ -49,7 +52,7 @@ internal class CaptureLeaseTest {
     }
 
     @Test fun `a scan replaced during activation cannot be revived by the old start`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         lease.startScan("first", 10)
         lease.activateScan { lease.startScan("second", 20) }
 
@@ -61,7 +64,7 @@ internal class CaptureLeaseTest {
     }
 
     @Test fun `a failed start permanently closes its endpoint`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         lease.startScan("first", 10)
         val failure = IllegalStateException("activation")
         assertSame(failure, runCatching { lease.activateScan { throw failure } }.exceptionOrNull())
@@ -71,7 +74,7 @@ internal class CaptureLeaseTest {
     }
 
     @Test fun `reentrant capture cancellation replies even if the superseded work has not started`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         val thirdResult = TexturePluginFixture.Reply()
         val first = object : MethodChannel.Result {
             override fun success(result: Any?) = error("unexpected success")
@@ -96,7 +99,7 @@ internal class CaptureLeaseTest {
     }
 
     @Test fun `same consumer receives distinct ownership leases`() {
-        val consumer = ScannerConsumer(1)
+        val consumer = ScannerConsumer(1, viewport)
         val a = CaptureLease(consumer, "a"); val b = CaptureLease(consumer, "b")
         assertNotEquals(a.id, b.id)
         a.close()
@@ -107,7 +110,7 @@ internal class CaptureLeaseTest {
     }
 
     @Test fun `control acknowledges true only once after the device finishes`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         val reply = TexturePluginFixture.Reply()
         val completion = CompletableDeferred<Unit>()
         lease.launchControl(reply) { completion.await() }
@@ -122,7 +125,7 @@ internal class CaptureLeaseTest {
     }
 
     @Test fun `a failed control preserves its typed error`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         val reply = TexturePluginFixture.Reply()
         lease.launchControl(reply) { throw PluginError.DeviceHasNotZoom }
         lease.close()
@@ -132,7 +135,7 @@ internal class CaptureLeaseTest {
     }
 
     @Test fun `closed capture rejects an immediate control without running its body`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         val reply = TexturePluginFixture.Reply()
         lease.close()
         lease.launchControl(reply) { fail("Unexpected control") }
@@ -142,7 +145,7 @@ internal class CaptureLeaseTest {
     }
 
     @Test fun `a control that finishes after cancellation cannot report success`() {
-        val lease = CaptureLease(ScannerConsumer(1), "capture")
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         val reply = TexturePluginFixture.Reply()
         lease.launchControl(reply) { lease.close() }
 

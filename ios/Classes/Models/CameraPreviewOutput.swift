@@ -11,6 +11,9 @@ protocol CameraPreviewOutput: AnyObject {
     /// Marks output paused while retaining its latest frame.
     func pause()
 
+    /// Drops the retained frame and withdraws preview metadata without disposing the camera.
+    func clear()
+
     /// Releases presentation resources and withdraws the output.
     func dispose()
 }

@@ -12,6 +12,10 @@ void main() {
   late List<String> captures;
   late int queries;
 
+  List<Map<String, int>> rates(List<int> values) => [
+    for (final value in values) {'min': value, 'max': value},
+  ];
+
   Future<void> launch(WidgetTester tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     discovery = Completer<List<Map<String, Object>>>();
@@ -42,7 +46,14 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await launch(tester);
     discovery.complete([
-      {'id': '0', 'type': 6, 'position': 1, 'hasTorch': true, 'maxZoomRatio': 10},
+      {
+        'id': '0',
+        'type': 6,
+        'position': 1,
+        'hasTorch': true,
+        'maxZoomRatio': 10,
+        'fpsRanges': rates([12, 15, 22, 30, 48]),
+      },
     ]);
     await tester.pumpAndSettle();
 
@@ -59,13 +70,91 @@ void main() {
       expectPair('Start scan', 'Cancel scan');
       expectPair('Pause camera', 'Resume camera');
       expectPair('Use full frame', 'Delay: 0 ms');
+      if (width >= 412) expectPair('Flash: off', 'Preview');
       expect(tester.getCenter(find.text('Start scan')).dy, lessThan(tester.getCenter(find.text('Pause camera')).dy));
       expect(tester.getCenter(find.text('Pause camera')).dy, lessThan(tester.getCenter(find.text('Camera 0')).dy));
       final settings = find.widgetWithText(Card, 'Zoom');
       expect(find.descendant(of: settings, matching: find.text('Flash: off')), findsOneWidget);
       expect(find.descendant(of: settings, matching: find.text('Use full frame')), findsOneWidget);
       expect(find.descendant(of: settings, matching: find.text('Delay: 0 ms')), findsOneWidget);
+      final stream = find.widgetWithText(Card, 'Frame rate (FPS)');
+      expect(find.descendant(of: stream, matching: find.text('Resolution')), findsOneWidget);
+      expect(find.descendant(of: stream, matching: find.byType(ChoiceChip)), findsNWidgets(9));
+      expect(tester.takeException(), isNull);
     }
+    await close(tester);
+  });
+
+  testWidgets('stream controls change capture settings independently of recognition', (tester) async {
+    await launch(tester);
+    discovery.complete([
+      {
+        'id': '0',
+        'type': 6,
+        'position': 1,
+        'fpsRanges': rates([15, 30]),
+      },
+    ]);
+    await tester.pumpAndSettle();
+    BarcodeScanner scanner() => tester.widget<BarcodeScanner>(find.byType(BarcodeScanner));
+    Future<void> tap(String label) async {
+      final target = find.text(label).last;
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    bool selected(String label) => tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label)).selected;
+    expect(selected('30'), isTrue);
+    expect(selected('1280×720'), isTrue);
+    await tap('Start scan');
+    await tap('15');
+    expect(scanner().fps, 15);
+    expect(selected('15'), isTrue);
+    expect(selected('30'), isFalse);
+    await tap('960×540');
+    expect(scanner().resolution, const CameraResolution.custom(width: 960, height: 540));
+    expect(selected('960×540'), isTrue);
+    expect(selected('1280×720'), isFalse);
+    await tap('Preview');
+    expect(scanner().previewEnabled, isFalse);
+    expect(scanner().scanning, isTrue);
+    await tap('30');
+    expect(scanner().fps, 30);
+    await close(tester);
+  });
+
+  testWidgets('continuous FPS choices follow resolution and preserve the preferred value', (tester) async {
+    await launch(tester);
+    discovery.complete([
+      {
+        'id': '0',
+        'type': 6,
+        'position': 1,
+        'fpsRanges': [
+          {'min': 1, 'max': 60, 'width': 1280, 'height': 720},
+          {'min': 23, 'max': 24, 'width': 640, 'height': 480},
+        ],
+      },
+    ]);
+    await tester.pumpAndSettle();
+    int fps() => tester.widget<BarcodeScanner>(find.byType(BarcodeScanner)).fps;
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    expect(fps(), 30);
+    expect(find.byType(Slider), findsOneWidget);
+    await tap(find.byTooltip('Increase FPS'));
+    expect(fps(), 31);
+    await tap(find.text('640×480'));
+    expect(fps(), 24);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.text('23'), findsOneWidget);
+    await tap(find.text('1280×720'));
+    expect(fps(), 31);
     await close(tester);
   });
 
@@ -117,13 +206,19 @@ void main() {
       {'id': 'rear', 'type': 0, 'position': 1},
       {
         'id': 'group',
+        'fpsRanges': rates([18, 30]),
         'type': 2,
         'position': 1,
         'hasTorch': true,
         'supportsPointFocus': true,
         'maxZoomRatio': 3,
         'lenses': [
-          {'id': 'main', 'type': 0, 'position': 1},
+          {
+            'id': 'main',
+            'type': 0,
+            'position': 1,
+            'fpsRanges': rates([12, 26]),
+          },
           {'id': 'tele', 'type': 1, 'position': 1},
         ],
       },
@@ -138,6 +233,8 @@ void main() {
     ]);
     await tester.pumpAndSettle();
     expect(captures, ['group']);
+    expect(find.text('18'), findsOneWidget);
+    expect(find.text('26'), findsNothing);
     expect(find.textContaining('Flash:'), findsOneWidget);
     expect(find.text('Zoom'), findsOneWidget);
     expect(find.textContaining('Tap to focus'), findsOneWidget);
@@ -147,6 +244,9 @@ void main() {
     await tester.tap(switching);
     await tester.pumpAndSettle();
     expect(captures, ['group', 'main']);
+    expect(find.text('18'), findsNothing);
+    expect(find.text('26'), findsOneWidget);
+    expect(tester.widget<BarcodeScanner>(find.byType(BarcodeScanner)).fps, 26);
     expect(queries, 1);
     expect(find.textContaining('Flash:'), findsNothing);
     expect(find.text('Zoom'), findsNothing);
@@ -252,6 +352,8 @@ void main() {
     ]);
     await tester.pumpAndSettle();
     expect(captures, ['first']);
+    expect(find.text('Frame rate (FPS)'), findsNothing);
+    expect(tester.widget<BarcodeScanner>(find.byType(BarcodeScanner)).fps, 30);
     expect(find.byType(SwitchListTile), findsNothing);
     await close(tester);
   });

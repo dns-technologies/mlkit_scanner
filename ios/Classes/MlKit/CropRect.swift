@@ -11,8 +11,6 @@ import Foundation
 ///
 /// Scales describe size relative to the preview; offsets describe displacement
 /// of the rectangle's center from the preview center.
-/// Defaults to the centered full preview. Argument decoding requires finite values
-/// and uses the same defaults for omitted coordinates.
 struct CropRect: Equatable {
     /// Rectangle width as a fraction of the preview width.
     ///
@@ -33,17 +31,10 @@ struct CropRect: Equatable {
     /// top preview edges respectively.
     let offsetY: CGFloat
 
-    init() {
-        scaleWidth = 1
-        scaleHeight = 1
-        offsetX = 0
-        offsetY = 0
-    }
-
     init(arguments: [String: Any]) throws {
-        scaleWidth = CGFloat(try arguments.optionalFiniteDouble("scaleWidth") ?? 1)
-        scaleHeight = CGFloat(try arguments.optionalFiniteDouble("scaleHeight") ?? 1)
-        offsetX = CGFloat(try arguments.optionalFiniteDouble("offsetX") ?? 0)
-        offsetY = CGFloat(try arguments.optionalFiniteDouble("offsetY") ?? 0)
+        scaleWidth = CGFloat(try arguments.requireFiniteDouble("scaleWidth"))
+        scaleHeight = CGFloat(try arguments.requireFiniteDouble("scaleHeight"))
+        offsetX = CGFloat(try arguments.requireFiniteDouble("offsetX"))
+        offsetY = CGFloat(try arguments.requireFiniteDouble("offsetY"))
     }
 }

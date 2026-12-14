@@ -13,7 +13,7 @@ final class Scanner {
         private(set) var size: CGSize
         /// Immutable settings captured when ownership was requested.
         let configuration: ScannerConfiguration
-        /// One-time callback receiving a startup error or nil when the preview is ready.
+        /// One-time callback receiving a startup error or nil when capture is ready.
         private var completion: ((Error?) -> Void)?
 
         /// Whether this capture is still awaiting a startup result.
@@ -90,7 +90,7 @@ final class Scanner {
          onPreviewChanged: @escaping (CameraPreviewDescription?) -> Void = { _ in },
          notificationCenter: NotificationCenter = .default,
          cameraFactory: @escaping () -> CameraPreviewing,
-         analyzerFactory: @escaping (Int) -> BarcodeAnalyzing,
+         analyzerFactory: @escaping (Int, Int, CropRect) -> BarcodeAnalyzing,
          requestPermission: @escaping (@escaping (Bool) -> Void) -> Void = Scanner.requestCameraPermission) {
         self.onScanResult = onScanResult
         self.onTorchChanged = onTorchChanged
@@ -102,7 +102,7 @@ final class Scanner {
         observers = [notificationCenter.addObserver(forName: UIApplication.didEnterBackgroundNotification,
             object: nil, queue: .main) { [weak self] _ in
                 self?.isBackgrounded = true
-                self?.pauseCamera(completion: {})
+                self?.pauseCamera(retainPreview: true, completion: {})
             }, notificationCenter.addObserver(forName: UIApplication.willEnterForegroundNotification,
             object: nil, queue: .main) { [weak self] _ in self?.isBackgrounded = false }]
     }
@@ -131,8 +131,8 @@ final class Scanner {
     }
 
     /// Requests camera ownership with the supplied settings and viewport.
-    /// Completion receives a startup error or nil when the preview is ready.
-    func captureCamera(viewId: Int64, configuration: ScannerConfiguration, geometry: CGSize = CGSize(width: 1, height: 1), completion: @escaping (Error?) -> Void) {
+    /// Completion receives a startup error or nil when capture is ready.
+    func captureCamera(viewId: Int64, configuration: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void) {
         guard !isReleased, !isBackgrounded else {
             completion(MlKitPluginError.cameraSessionDisposed)
             return
@@ -162,15 +162,16 @@ final class Scanner {
         previous.complete(MlKitPluginError.cameraSessionDisposed)
     }
 
-    /// Stops capture while retaining the most recent texture frame.
-    func pauseCamera(completion: @escaping () -> Void) {
-        appliedConfiguration = nil
+    /// Stops capture and keeps the last frame only for a visible paused preview.
+    func pauseCamera(retainPreview: Bool, completion: @escaping () -> Void) {
+        if isBackgrounded { appliedConfiguration = nil }
+        focusNeedsReset = true
         releaseCapture()
         guard let camera = camera else {
             completion()
             return
         }
-        camera.pauseCamera(completion: completion)
+        camera.pauseCamera(retainPreview: retainPreview, completion: completion)
     }
 
     /// Applies autofocus and exposure modes at the recognition-area center.
@@ -301,7 +302,7 @@ final class Scanner {
         }
     }
 
-    /// Starts capture with the requested settings, completing when preview is ready.
+    /// Starts capture with the requested stream and recognition settings.
     private func activate(_ request: Capture, camera: CameraPreviewing) {
         let prepared: (Error?) -> Void = { [weak self, weak request, weak camera] error in
             guard let self = self, let request = request, let camera = camera, self.isCurrent(request) else { return }
@@ -318,7 +319,7 @@ final class Scanner {
             self.appliedGeometry = request.size
             self.focusNeedsReset = false
             self.recognition.prepare(request.configuration.cropRect)
-            camera.resumeCamera { [weak self, weak request, weak camera] error in
+            camera.resumeCamera(previewEnabled: request.configuration.stream.previewEnabled) { [weak self, weak request, weak camera] error in
                 guard let self = self, let request = request, let camera = camera, self.isCurrent(request) else { return }
                 let failure = error.map { error -> Error in
                     if error is MlKitPluginError { return error }
@@ -337,7 +338,9 @@ final class Scanner {
 
     /// Prepares the camera, applying only settings that differ from acknowledged values.
     private func prepare(_ request: Capture, camera: CameraPreviewing, completion: @escaping (Error?) -> Void) {
-        guard let previous = appliedConfiguration, previous.camera == request.configuration.camera else {
+        guard let previous = appliedConfiguration, previous.camera == request.configuration.camera,
+              previous.stream.resolution == request.configuration.stream.resolution,
+              previous.stream.fps == request.configuration.stream.fps else {
             appliedConfiguration = nil
             camera.prepare(request.configuration, geometry: request.size, completion: completion)
             return
@@ -384,13 +387,13 @@ final class Scanner {
 /// Maintains a lazy recognizer across camera handoffs, independent of the current owner.
 private final class BarcodeRecognition {
     /// Creates a recognizer when the current one cannot serve the requested formats.
-    private let factory: (Int) -> BarcodeAnalyzing
+    private let factory: (Int, Int, CropRect) -> BarcodeAnalyzing
     /// Reusable backend shared by successive subscriptions with the same formats.
     private var analyzer: BarcodeAnalyzing?
     /// Normalized recognition area, or nil until camera preparation succeeds.
     private var crop: CropRect?
 
-    init(factory: @escaping (Int) -> BarcodeAnalyzing) {
+    init(factory: @escaping (Int, Int, CropRect) -> BarcodeAnalyzing) {
         self.factory = factory
     }
 
@@ -416,12 +419,11 @@ private final class BarcodeRecognition {
         let backend: BarcodeAnalyzing
         if let current = analyzer, current.barcodeFormats == formats {
             backend = current
+            backend.setDelay(delay: delay)
         } else {
-            backend = factory(formats)
-            backend.updateCropRect(cropRect: crop)
+            backend = factory(formats, delay, crop)
             analyzer = backend
         }
-        backend.setDelay(delay: delay)
         let listener = backend.subscribe(onResult)
         camera.recognitionHandler = backend.input(for: listener)
     }

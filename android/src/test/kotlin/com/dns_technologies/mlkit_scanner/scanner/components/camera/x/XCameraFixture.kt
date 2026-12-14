@@ -1,5 +1,6 @@
 package com.dns_technologies.mlkit_scanner.scanner.components.camera.x
 
+import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testConfiguration
 import com.dns_technologies.mlkit_scanner.scanner.ScannerTestSupport.testCamera
 import android.graphics.Rect
 import android.util.Rational
@@ -27,6 +28,7 @@ import androidx.lifecycle.Observer
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraAvailability
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraSelection
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraStreamOptions
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.OnCameraFrame
 import java.util.concurrent.ExecutorService
 import kotlinx.coroutines.Deferred
@@ -41,6 +43,7 @@ import org.robolectric.shadows.ShadowLooper
 internal class XCameraFixture {
     val provider = mock(ProcessCameraProvider::class.java)
     val producer = mock(TextureRegistry.SurfaceProducer::class.java)
+    var nextProducer = producer
     lateinit var surfaceCallback: TextureRegistry.SurfaceProducer.Callback
     val nativeCamera = mock(Camera::class.java)
     val cameraInfo = mock(CameraInfo::class.java)
@@ -79,15 +82,16 @@ internal class XCameraFixture {
         }.`when`(provider).bindToLifecycle(
             anyValue<LifecycleOwner>(), anyValue<CameraSelector>(), anyValue<UseCaseGroup>(),
         )
-        camera = XCamera(RuntimeEnvironment.getApplication(), producer, previews::add, cameras = { targets }) { future }
+        camera = XCamera(RuntimeEnvironment.getApplication(), { nextProducer }, previews::add, cameras = { targets }) { future }
+        layout()
         camera.setFrameReceiver { onFrame(it) }
     }
 
-    fun start(completeProvider: Boolean = true, selection: CameraSelection = testCamera) {
+    fun start(completeProvider: Boolean = true, selection: CameraSelection = testCamera, stream: CameraStreamOptions = testConfiguration.stream) {
         readiness = camera.bind(lifecycleOwner, executor, {
             availability += it
             onAvailability(it)
-        }, errors::add, selection)
+        }, errors::add, selection, stream)
         if (acknowledged !== readiness) {
             acknowledged = readiness
             readiness.invokeOnCompletion { error ->

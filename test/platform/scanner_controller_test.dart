@@ -356,13 +356,13 @@ void main() => group('$BarcodeScannerController', () {
       expect(other.isCurrent, isTrue);
     });
 
-    test('a manual pause freezes the preview and allows focus until capture is released', () async {
+    test('a manual pause freezes the preview and immediately disables focus', () async {
       controller.applyConfiguration(const ScannerConfiguration(camera: testCamera, scanEnabled: true));
       await controller.capture();
       controller.applyConfiguration(const ScannerConfiguration(camera: testCamera, scanEnabled: true, cameraPaused: true));
       expect(controller.previewPaused, isTrue);
       expect(controller.isScanning, isFalse);
-      expect(controller.canFocus, isTrue);
+      expect(controller.canFocus, isFalse);
 
       await controller.release();
       expect(controller.canFocus, isFalse);

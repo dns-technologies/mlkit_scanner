@@ -1,6 +1,7 @@
 package com.dns_technologies.mlkit_scanner.scanner.components.camera.x
 
 import android.hardware.camera2.CameraCharacteristics
+import android.util.Range
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
@@ -20,13 +21,14 @@ import org.robolectric.annotation.Config
 internal class CameraCatalogTest {
     @Test fun lensCapabilitiesMatchTheDeviceOpenedForCapture() {
         val selector = CameraSelector.DEFAULT_BACK_CAMERA
-        val lens = CameraSelection(CameraSelection.BACK, "2")
+        val lens = CameraSelection(CameraSelection.BACK, "2", isLogical = false)
         val group = CameraTarget(
             CameraSelection(CameraSelection.BACK, "0", isLogical = true), selector,
             minZoomRatio = 0.6F, maxZoomRatio = 10F,
+            frameRates = listOf(Range(15, 30), Range(30, 30), Range(12, 12)),
             lenses = listOf(CameraTarget(lens, selector, physical = true, minZoomRatio = 0.6F, maxZoomRatio = 10F)),
         )
-        val direct = CameraTarget(lens, selector, hasTorch = true, minZoomRatio = 1F, maxZoomRatio = 4F)
+        val direct = CameraTarget(lens, selector, hasTorch = true, minZoomRatio = 1F, maxZoomRatio = 4F, frameRates = listOf(Range(30, 60)))
         val cameras = listOf(direct, group)
         val descriptor = CameraCatalog.describe(cameras).single()
         val nested = (descriptor["lenses"] as List<*>).single() as Map<*, *>
@@ -34,13 +36,18 @@ internal class CameraCatalogTest {
         assertEquals(4.0, nested["maxZoomRatio"])
         assertEquals(true, nested["hasTorch"])
         assertEquals(10.0, descriptor["maxZoomRatio"])
+        assertEquals(
+            listOf(mapOf("min" to 15, "max" to 30), mapOf("min" to 30, "max" to 30), mapOf("min" to 12, "max" to 12)),
+            descriptor["fpsRanges"],
+        )
+        assertEquals(listOf(mapOf("min" to 30, "max" to 60)), nested["fpsRanges"])
     }
 
     @Test fun groupAndMainLensCanShareAnIdWithoutHidingTheGroup() {
         val selector = CameraSelector.DEFAULT_BACK_CAMERA
-        val lens = CameraTarget(CameraSelection(CameraSelection.BACK, "0"), selector, physical = true)
+        val lens = CameraTarget(CameraSelection(CameraSelection.BACK, "0", isLogical = false), selector, physical = true)
         val group = CameraTarget(lens.selection.copy(isLogical = true), selector, lenses = listOf(lens))
-        val front = CameraTarget(CameraSelection(CameraSelection.FRONT, "1"), CameraSelector.DEFAULT_FRONT_CAMERA)
+        val front = CameraTarget(CameraSelection(CameraSelection.FRONT, "1", isLogical = false), CameraSelector.DEFAULT_FRONT_CAMERA)
 
         val cameras = CameraCatalog.describe(listOf(group, front))
 
@@ -84,7 +91,7 @@ internal class CameraCatalogTest {
             assertFalse(cameras[2].hasTorch)
             assertFalse(cameras[3].supportsPointFocus)
             assertSame(group, CameraCatalog.resolve(CameraSelection(1, "0", true), cameras))
-            assertTrue(CameraCatalog.resolve(CameraSelection(1, "4"), cameras).physical)
+            assertTrue(CameraCatalog.resolve(CameraSelection(1, "4", isLogical = false), cameras).physical)
             assertEquals(listOf("0", "1", "2", "6"), CameraCatalog.describe(cameras).map { it["id"] })
         }
     }

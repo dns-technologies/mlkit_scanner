@@ -24,10 +24,15 @@ final class CameraTextureOutputTests: XCTestCase {
         texture.present(frame)
         XCTAssertEqual(descriptions.count, 3)
         XCTAssertEqual(descriptions[2]?.state, .streaming)
+        texture.clear()
+        XCTAssertNil(texture.copyPixelBuffer())
+        XCTAssertNil(descriptions[3])
+        texture.present(frame)
+        XCTAssertEqual(descriptions[4]?.state, .streaming)
         texture.dispose(); texture.dispose()
         XCTAssertNil(texture.copyPixelBuffer())
-        XCTAssertEqual(descriptions.count, 4)
-        XCTAssertNil(descriptions[3])
+        XCTAssertEqual(descriptions.count, 6)
+        XCTAssertNil(descriptions[5])
         XCTAssertEqual(registry.removed, [42])
     }
     func testLateFrameCannotRepopulateDisposedTexture() throws {

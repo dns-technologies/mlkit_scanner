@@ -61,10 +61,10 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         let plugin = makePlugin(RecordingTextureRegistry())
         let old = capture(plugin, viewId: 1)
         let current = capture(plugin, viewId: 1)
-        XCTAssertEqual((call(plugin, "pauseCameraMethod", ["captureId": old]) as? FlutterError)?.code,
+        XCTAssertEqual((call(plugin, "pauseCameraMethod", ["captureId": old, "retainPreview": true]) as? FlutterError)?.code,
             MlKitPluginError.cameraSessionDisposed.rawValue)
         _ = call(plugin, "release", ["captureId": old])
-        XCTAssertNil(call(plugin, "pauseCameraMethod", ["captureId": current]))
+        XCTAssertNil(call(plugin, "pauseCameraMethod", ["captureId": current, "retainPreview": true]))
         _ = call(plugin, "disposeScanner")
     }
     func testStalePreviewUnsubscribeCannotWithdrawCurrentStream() {
@@ -183,7 +183,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         var replies = 0
         plugin.handle(FlutterMethodCall(methodName: "capture", arguments: [
             "viewId": 1, "captureId": "capture", "subscriptionId": "old-scan", "delay": 100,
-            "configuration": ["camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": false],
+            "configuration": testCaptureArguments(),
             "geometry": ["width": 100.0, "height": 100.0],
         ])) { XCTAssertNil($0); replies += 1 }
         XCTAssertEqual(replies, 0)
@@ -308,7 +308,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         let camera = PluginTestCamera()
         let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
         let id = capture(plugin, viewId: 42)
-        XCTAssertNil(call(plugin, "setCropAreaMethod", ["captureId": id, "cropRect": ["scaleWidth": 0.5]]))
+        XCTAssertNil(call(plugin, "setCropAreaMethod", ["captureId": id, "cropRect": testCropArguments(scaleWidth: 0.5)]))
         XCTAssertEqual(camera.cropRect?.scaleWidth, 0.5)
     }
 
@@ -380,7 +380,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
         let id = capture(plugin, viewId: 42)
         XCTAssertNil(call(plugin, "updateCameraSettings", [
-            "captureId": id, "zoomRatio": 2.5, "torchEnabled": true, "cropRect": ["scaleWidth": 0.5],
+            "captureId": id, "zoomRatio": 2.5, "torchEnabled": true, "cropRect": testCropArguments(scaleWidth: 0.5),
         ]))
         XCTAssertEqual(camera.zoomRatio, 2.5)
         XCTAssertEqual(camera.torchEnabled, true)
@@ -443,7 +443,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
 
     private func captureArguments(viewId: Int64, captureId: String) -> [String: Any] {
         ["viewId": viewId, "captureId": captureId,
-            "configuration": ["camera": testCameraArguments, "zoomRatio": 1.0, "torchEnabled": false],
+            "configuration": testCaptureArguments(),
             "geometry": ["width": 1.0, "height": 1.0], "delay": 0]
     }
 
@@ -451,8 +451,10 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
                             camera: PluginTestCamera = PluginTestCamera(), analyzer: PluginTestAnalyzer = PluginTestAnalyzer(),
                             onScanResult: @escaping (Int64, [ScannerBarcode]) -> Void = { _, _ in }) -> SwiftMlkitScannerPlugin {
         let scanner = mlkit_scanner.Scanner(onScanResult: onScanResult, onTorchChanged: { _, _ in },
-            onPreviewChanged: { _ in }, cameraFactory: { camera }, analyzerFactory: { formats in
+            onPreviewChanged: { _ in }, cameraFactory: { camera }, analyzerFactory: { formats, delay, crop in
                 analyzer.barcodeFormats = formats
+                analyzer.setDelay(delay: delay)
+                analyzer.updateCropRect(cropRect: crop)
                 return analyzer
             },
             requestPermission: { $0(true) })
@@ -496,8 +498,8 @@ private final class PluginTestCamera: CameraPreviewing {
     func setFlash(_ enabled: Bool) throws { torchEnabled = enabled; isTorchActive = enabled }
     func resetFocus() {}
     func focus(locked: Bool) throws {}
-    func resumeCamera(completion: @escaping (Error?) -> Void) { if holdResume { pendingResume = completion } else { completion(nil) } }
-    func pauseCamera(completion: @escaping () -> Void) { completion() }
+    func resumeCamera(previewEnabled: Bool, completion: @escaping (Error?) -> Void) { if holdResume { pendingResume = completion } else { completion(nil) } }
+    func pauseCamera(retainPreview: Bool, completion: @escaping () -> Void) { completion() }
     func setZoomRatio(_ value: Double) throws {
         if let error = error { throw error }
         zoomRatio = value

@@ -79,7 +79,7 @@ internal class Scanner(
             ControlState.Unknown, ControlState.Interrupted -> null
         }
     /** Latest recognition region, published from controls to the analysis worker. */
-    @Volatile private var cropArea: RecognizeVisorCropRect? = null
+    @Volatile private lateinit var cropArea: RecognizeVisorCropRect
     /** Frame processing and recognition subscriptions shared across camera captures. */
     private val analysis = FrameAnalysis(camera, analyzer) { cropArea }
 
@@ -222,7 +222,6 @@ internal class Scanner(
 
     /** Publishes a new recognition crop for subsequent frames. */
     fun setCropArea(crop: RecognizeVisorCropRect) {
-
         cropArea = crop
         confirmedConfiguration = confirmedConfiguration?.copy(cropArea = crop)
     }
@@ -246,19 +245,21 @@ internal class Scanner(
     }
 
     /** Releases capture ownership and unbinds the reusable camera stream. */
-    fun pauseCamera() {
+    fun pauseCamera(retainPreview: Boolean) {
         invalidateCameraSettings()
         releaseCapture()
         camera.unbind()
+        if (!retainPreview) camera.discardPreview()
     }
 
     /** Requests focus at the center of the recognition area, with an optional reset delay in milliseconds. */
     fun focusCropCenter(resetDelayMs: Long) {
         val size = view?.size ?: return
+        val crop = cropArea
         focus(
             resetDelayMs,
-            ((cropArea?.centerOffsetX ?: 0.0) * size.width / 2).toFloat(),
-            ((cropArea?.centerOffsetY ?: 0.0) * size.height / 2).toFloat(),
+            (crop.centerOffsetX * size.width / 2).toFloat(),
+            (crop.centerOffsetY * size.height / 2).toFloat(),
         )
     }
 
@@ -313,6 +314,7 @@ internal class Scanner(
                 onAvailabilityChanged = ::onAvailabilityChanged,
                 onError = { error -> if (!isDisposed) dispose(error) },
                 selection = configuration.camera,
+                stream = configuration.stream,
             ).await()
         } catch (error: Exception) {
             if (error is CancellationException || error is PluginError.CameraError) throw error

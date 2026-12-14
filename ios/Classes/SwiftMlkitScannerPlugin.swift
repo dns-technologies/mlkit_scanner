@@ -38,8 +38,8 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
         }, cameraFactory: { [unowned self] in
             let output: CameraPreviewOutput = CameraTextureOutput(registry: self.textures)
             return CameraPreview(output: output)
-        }, analyzerFactory: { formats in
-            MlkitBarcodeScanner(delay: 0, cropRect: nil, barcodeFormats: formats)
+        }, analyzerFactory: { formats, delay, crop in
+            MlkitBarcodeScanner(delay: delay, cropRect: crop, barcodeFormats: formats)
         })
 
     init(channel: FlutterMethodChannel, textures: FlutterTextureRegistry, scanner: Scanner? = nil) {
@@ -115,8 +115,9 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
         }
         switch method {
         case "pauseCameraMethod":
+            let retainPreview = try values.requireBoolean("retainPreview")
             let pending = lease.reply(reply)
-            scanner.pauseCamera { pending(nil) }
+            scanner.pauseCamera(retainPreview: retainPreview) { pending(nil) }
             return
         case "updatePreviewGeometry":
             try scanner.updateGeometry(viewId: lease.viewId, size: values.requireSize())

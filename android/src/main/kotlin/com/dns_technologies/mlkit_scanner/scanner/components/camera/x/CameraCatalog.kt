@@ -2,6 +2,7 @@ package com.dns_technologies.mlkit_scanner.scanner.components.camera.x
 
 import android.hardware.camera2.CameraCharacteristics
 import android.os.Build
+import android.util.Range
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
@@ -26,6 +27,8 @@ internal class CameraTarget(
     val minZoomRatio: Float = 1F,
     /** Maximum absolute zoom of the camera controls. */
     val maxZoomRatio: Float = 1F,
+    /** Supported exposure frame rates of the device carrying this stream. */
+    val frameRates: List<Range<Int>> = emptyList(),
     /** Individually addressable lenses, with the primary lens first. */
     val lenses: List<CameraTarget> = emptyList(),
 )
@@ -46,17 +49,19 @@ internal object CameraCatalog {
             val selector = info.cameraSelector
             val hasTorch = info.hasFlashUnit()
             val focus = device.supportsPointFocus()
+            val rates = device.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
             val lenses = if (Build.VERSION.SDK_INT >= 28 && info.isLogicalMultiCameraSupported) {
                 val reference = device.relativeFocalLength()
                 info.physicalCameraInfos.map { Camera2CameraInfo.from(it) }
                     .sortedWith(compareBy({ it.distanceTo(reference) }, { it.cameraId }))
                     .map { lens ->
                         CameraTarget(
-                            CameraSelection(position, lens.cameraId), selector, physical = true,
+                            CameraSelection(position, lens.cameraId, isLogical = false), selector, physical = true,
                             hasTorch = hasTorch && lens.getCameraCharacteristic(CameraCharacteristics.FLASH_INFO_AVAILABLE) != false,
                             supportsPointFocus = focus && lens.supportsPointFocus(),
                             minZoomRatio = zoom?.minZoomRatio ?: 1F,
                             maxZoomRatio = zoom?.maxZoomRatio ?: 1F,
+                            frameRates = rates,
                         )
                     }
             } else emptyList()
@@ -65,6 +70,7 @@ internal object CameraCatalog {
                 hasTorch = hasTorch, supportsPointFocus = focus,
                 minZoomRatio = zoom?.minZoomRatio ?: 1F, maxZoomRatio = zoom?.maxZoomRatio ?: 1F,
                 lenses = lenses,
+                frameRates = rates,
             ))
         }
     }
@@ -87,6 +93,7 @@ internal object CameraCatalog {
         "supportsPointFocus" to supportsPointFocus,
         "minZoomRatio" to minZoomRatio.toDouble(),
         "maxZoomRatio" to maxZoomRatio.toDouble(),
+        "fpsRanges" to frameRates.map { mapOf("min" to it.lower, "max" to it.upper) },
     )
 
     /** A stale ID must not silently activate a different lens. */

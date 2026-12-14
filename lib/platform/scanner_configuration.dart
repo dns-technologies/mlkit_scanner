@@ -1,20 +1,51 @@
 import 'package:flutter/foundation.dart';
 import 'package:mlkit_scanner/models/barcode_format.dart';
 import 'package:mlkit_scanner/models/camera.dart';
+import 'package:mlkit_scanner/models/camera_resolution.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 
 /// Immutable desired camera and recognition settings.
 class ScannerConfiguration {
   const ScannerConfiguration({
-    this.cameraPaused = false,
-    this.zoomRatio = 1,
-    this.torchEnabled = false,
+    this.cameraPaused = defaultCameraPaused,
+    this.zoomRatio = defaultZoomRatio,
+    this.torchEnabled = defaultTorchEnabled,
     this.cropRect,
-    this.scanEnabled = false,
-    this.barcodeFormats = const {},
-    this.scanDelay = 0,
+    this.scanEnabled = defaultScanEnabled,
+    this.barcodeFormats = defaultBarcodeFormats,
+    this.scanDelay = defaultScanDelay,
     required this.camera,
+    this.fps = defaultFps,
+    this.resolution = defaultResolution,
+    this.previewEnabled = defaultPreviewEnabled,
   });
+
+  /// Whether the scanner starts paused.
+  static const defaultCameraPaused = false;
+
+  /// Initial zoom ratio.
+  static const defaultZoomRatio = 1.0;
+
+  /// Whether the torch starts enabled.
+  static const defaultTorchEnabled = false;
+
+  /// Whether recognition starts with the camera.
+  static const defaultScanEnabled = false;
+
+  /// Initial format selection. An empty set accepts all formats.
+  static const defaultBarcodeFormats = <BarcodeFormat>{};
+
+  /// Initial cooldown in milliseconds after a successful scan.
+  static const defaultScanDelay = 0;
+
+  /// Target frame rate in frames per second.
+  static const defaultFps = 30;
+
+  /// Target frame dimensions.
+  static const defaultResolution = CameraResolution.hd;
+
+  /// Whether the camera starts with a live preview.
+  static const defaultPreviewEnabled = true;
 
   /// Whether preview and recognition should be paused.
   final bool cameraPaused;
@@ -40,8 +71,20 @@ class ScannerConfiguration {
   /// Camera selection for this capture.
   final Camera camera;
 
+  /// Target camera frame rate in frames per second.
+  final int fps;
+
+  /// Target dimensions of camera frames.
+  final CameraResolution resolution;
+
+  /// Whether the capture should produce a Flutter preview.
+  final bool previewEnabled;
+
   /// Whether recognition is requested and the camera is unpaused.
   bool get recognitionEnabled => scanEnabled && !cameraPaused;
+
+  /// Whether the live preview or barcode recognition needs camera frames.
+  bool get needsFrames => !cameraPaused && (previewEnabled || scanEnabled);
 
   /// Recognition and focus area, defaulting to the entire visible preview.
   CropRect get effectiveCropRect => cropRect ?? const CropRect();
@@ -49,6 +92,9 @@ class ScannerConfiguration {
   /// Checks value ranges and platform support. Throws for invalid values or unsupported camera selection.
   void validate(TargetPlatform platform) {
     RangeError.checkValueInInterval(scanDelay, 0, 0x7fffffff, 'scanDelay');
+    RangeError.checkValueInInterval(fps, 1, 0x7fffffff, 'fps');
+    RangeError.checkValueInInterval(resolution.width, 1, 0x7fffffff, 'resolution.width');
+    RangeError.checkValueInInterval(resolution.height, 1, 0x7fffffff, 'resolution.height');
     if (barcodeFormats.contains(BarcodeFormat.unknown)) {
       throw ArgumentError.value(barcodeFormats, 'barcodeFormats', 'Unknown is a result-only format');
     }
@@ -77,7 +123,12 @@ class ScannerConfiguration {
       _sameNumber(zoomRatio, other.zoomRatio) && torchEnabled == other.torchEnabled && hasSameCrop(other);
 
   /// Whether the camera and recognizer can continue without another capture request.
-  bool hasSameCapture(ScannerConfiguration other) => camera == other.camera && setEquals(barcodeFormats, other.barcodeFormats);
+  bool hasSameCapture(ScannerConfiguration other) =>
+      camera == other.camera &&
+      fps == other.fps &&
+      resolution == other.resolution &&
+      previewEnabled == other.previewEnabled &&
+      setEquals(barcodeFormats, other.barcodeFormats);
 
   /// Compares recognition areas, treating an omitted crop as the full preview.
   bool hasSameCrop(ScannerConfiguration other) {
@@ -101,6 +152,9 @@ class ScannerConfiguration {
     bool? scanEnabled,
     Set<BarcodeFormat>? barcodeFormats,
     int? scanDelay,
+    int? fps,
+    CameraResolution? resolution,
+    bool? previewEnabled,
   }) => ScannerConfiguration(
     cameraPaused: cameraPaused ?? this.cameraPaused,
     zoomRatio: zoomRatio ?? this.zoomRatio,
@@ -110,14 +164,20 @@ class ScannerConfiguration {
     barcodeFormats: barcodeFormats ?? this.barcodeFormats,
     scanDelay: scanDelay ?? this.scanDelay,
     camera: camera,
+    fps: fps ?? this.fps,
+    resolution: resolution ?? this.resolution,
+    previewEnabled: previewEnabled ?? this.previewEnabled,
   );
 
   /// Serializes capture settings. Format codes are individual bits, with zero selecting all.
   Map<String, Object?> toCaptureArguments() => {
     'zoomRatio': zoomRatio,
     'torchEnabled': torchEnabled && camera.hasTorch,
-    'cropRect': cropRect?.toJson(),
+    'cropRect': effectiveCropRect.toJson(),
     'barcodeFormats': barcodeFormats.fold<int>(0, (mask, format) => mask | format.code),
     'camera': camera.selection,
+    'fps': fps,
+    'resolution': {'width': resolution.width, 'height': resolution.height},
+    'previewEnabled': previewEnabled,
   };
 }

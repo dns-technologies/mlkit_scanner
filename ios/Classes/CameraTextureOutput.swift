@@ -66,6 +66,15 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
         publish(description)
     }
 
+    /// Drops the retained frame and metadata when preview is disabled.
+    func clear() {
+        lock.lock()
+        pixelBuffer = nil
+        lock.unlock()
+        lastDescription = nil
+        publish(nil)
+    }
+
     /// Unregisters the texture, releases its frame and notifies the listener that the output is unavailable.
     func dispose() {
         lock.lock()
@@ -74,10 +83,8 @@ final class CameraTextureOutput: NSObject, FlutterTexture, CameraPreviewOutput {
             return
         }
         closed = true
-        pixelBuffer = nil
         lock.unlock()
         registry.unregisterTexture(textureId)
-        lastDescription = nil
-        publish(nil)
+        clear()
     }
 }

@@ -62,6 +62,7 @@ interface Camera {
         onAvailabilityChanged: OnCameraAvailabilityChanged,
         onError: OnError,
         selection: CameraSelection,
+        stream: CameraStreamOptions,
     ): Deferred<Unit>
 
     /** Sets the frame callback for current and future bindings. Passing null leaves only the preview active. */
@@ -87,6 +88,9 @@ interface Camera {
 
     /** Removes the active lifecycle binding while keeping camera resources reusable. */
     fun unbind()
+
+    /** Discards the last preview frame so it cannot reappear on a future stream. */
+    fun discardPreview()
 
     /** Releases all camera and preview resources. */
     fun dispose()

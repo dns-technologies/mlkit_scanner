@@ -2,13 +2,14 @@ import XCTest
 @testable import mlkit_scanner
 
 final class CropRectTests: XCTestCase {
-    func testDefaultsDescribeCompleteCenteredPreview() throws {
-        let crop = try CropRect(arguments: [:])
-
-        XCTAssertEqual(crop.scaleWidth, 1)
-        XCTAssertEqual(crop.scaleHeight, 1)
-        XCTAssertEqual(crop.offsetX, 0)
-        XCTAssertEqual(crop.offsetY, 0)
+    func testAllCoordinatesAreRequired() {
+        for key in testCropArguments().keys {
+            var arguments = testCropArguments()
+            arguments.removeValue(forKey: key)
+            XCTAssertThrowsError(try CropRect(arguments: arguments), key)
+            arguments[key] = NSNull()
+            XCTAssertThrowsError(try CropRect(arguments: arguments), key)
+        }
     }
 
     func testCodecNumbersPreserveConfiguredGeometry() throws {
@@ -37,17 +38,6 @@ final class CropRectTests: XCTestCase {
         XCTAssertEqual(crop.offsetY, 0)
     }
 
-    func testNullCoordinatesUseFullPreviewDefaults() throws {
-        let crop = try CropRect(arguments: [
-            "scaleWidth": NSNull(), "scaleHeight": NSNull(), "offsetX": NSNull(), "offsetY": NSNull(),
-        ])
-
-        XCTAssertEqual(crop.scaleWidth, 1)
-        XCTAssertEqual(crop.scaleHeight, 1)
-        XCTAssertEqual(crop.offsetX, 0)
-        XCTAssertEqual(crop.offsetY, 0)
-    }
-
     func testInvalidGeometryIsRejected() {
         let invalidValues: [[String: Any]] = [
             ["scaleWidth": "bad"],
@@ -60,7 +50,8 @@ final class CropRectTests: XCTestCase {
         ]
 
         for value in invalidValues {
-            XCTAssertThrowsError(try CropRect(arguments: value)) {
+            let arguments = testCropArguments().merging(value) { _, invalid in invalid }
+            XCTAssertThrowsError(try CropRect(arguments: arguments)) {
                 XCTAssertEqual($0 as? MlKitPluginError, .invalidArguments)
             }
         }

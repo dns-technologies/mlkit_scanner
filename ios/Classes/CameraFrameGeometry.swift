@@ -22,9 +22,8 @@ struct CameraFrameGeometry {
     }
 
     /// Clips the requested recognition area to the visible camera buffer.
-    func recognitionBounds(_ crop: CropRect?) -> CGRect {
+    func recognitionBounds(_ crop: CropRect) -> CGRect {
         let rect = visible
-        guard let crop = crop else { return rect }
         let width = rect.width * crop.scaleWidth
         let height = rect.height * crop.scaleHeight
         let target = CGRect(x: rect.midX + rect.width * crop.offsetX / 2 - width / 2,

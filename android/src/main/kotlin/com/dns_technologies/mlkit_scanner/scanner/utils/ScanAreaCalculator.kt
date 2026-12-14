@@ -15,15 +15,15 @@ internal object ScanAreaCalculator {
     private val EMPTY_RECT = Rect(0, 0, 0, 0)
 
     /** Returns an even bounded crop, or an empty rectangle when no pixels can be analyzed. */
-    fun calculate(frame: CameraFrame, scanArea: RecognizeVisorCropRect?): Rect = calculate(frame.cropRect, frame.rotationDegree, scanArea)
+    fun calculate(frame: CameraFrame, scanArea: RecognizeVisorCropRect): Rect = calculate(frame.cropRect, frame.rotationDegree, scanArea)
 
     /** Resolves a chroma-aligned crop inside the visible frame [bounds]. */
     internal fun calculate(
         bounds: Rect,
         rotationDegree: Int,
-        scanArea: RecognizeVisorCropRect?,
+        scanArea: RecognizeVisorCropRect,
     ): Rect = normalizeCropBounds(
-        rect = scanArea?.let { calculateRawCropRect(bounds, rotationDegree, it) } ?: bounds.toRawCropRect(),
+        rect = calculateRawCropRect(bounds, rotationDegree, scanArea),
         bounds = bounds,
     )
 
@@ -98,14 +98,6 @@ internal object ScanAreaCalculator {
         return Rect(left, top, right, bottom)
     }
 
-    /** Converts integer frame bounds to intermediate floating-point geometry. */
-    private fun Rect.toRawCropRect(): RawCropRect = RawCropRect(
-        left = left.toDouble(),
-        top = top.toDouble(),
-        right = right.toDouble(),
-        bottom = bottom.toDouble(),
-    )
-
     /** Rounds this coordinate down to the nearest YUV chroma boundary. */
     private fun Int.roundDownToEven(): Int = this and -2
 
@@ -134,7 +126,7 @@ internal class ScanAreaState {
     private var cropRect: Rect? = null
 
     /** Returns the recognition crop for the current frame and configuration. */
-    fun resolve(frame: CameraFrame, scanArea: RecognizeVisorCropRect?): Rect {
+    fun resolve(frame: CameraFrame, scanArea: RecognizeVisorCropRect): Rect {
         val nextInput = Input(frame.cropRect, frame.rotationDegree, scanArea)
         if (input == nextInput) return requireNotNull(cropRect)
 
@@ -155,6 +147,6 @@ internal class ScanAreaState {
         /** Frame rotation used to map preview axes into source coordinates. */
         val rotationDegree: Int,
         /** Normalized recognition area used to calculate the cached crop. */
-        val scanArea: RecognizeVisorCropRect?,
+        val scanArea: RecognizeVisorCropRect,
     )
 }

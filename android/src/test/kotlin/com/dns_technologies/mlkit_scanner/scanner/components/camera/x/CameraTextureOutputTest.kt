@@ -61,6 +61,37 @@ internal class CameraTextureOutputTest {
         first.finish(); assertTrue(f.output.disposal.isCompleted); verify(f.producer).release()
         f.output.dispose(); verify(f.producer, times(1)).release()
     }
+    @Test fun `disabled preview replaces the texture and waits for outstanding surfaces before release`() {
+        val f = Fixture()
+        val previous = f.request()
+        f.output.onSurfaceRequested(previous.request)
+        f.output.cameraAvailable(true)
+        f.output.frameCaptured(f.output.awaitedFrame!!)
+        assertEquals(CameraPreviewState.Streaming, f.events.last()!!.state)
+
+        f.output.discard()
+        assertNull(f.events.last())
+        verify(f.producer, never()).release()
+        val replacement = mock(TextureRegistry.SurfaceProducer::class.java)
+        doReturn(mock(Surface::class.java)).`when`(replacement).surface
+        doReturn(42L).`when`(replacement).id()
+        f.nextProducer = replacement
+        f.output.enable()
+        val current = f.request()
+        f.output.onSurfaceRequested(current.request)
+        f.output.cameraAvailable(true)
+        assertEquals(CameraPreviewState.Starting, f.events.last()!!.state)
+        previous.finish()
+        verify(f.producer).release()
+        f.output.frameCaptured(f.output.awaitedFrame!!)
+        assertEquals(42L, f.events.last()!!.textureId)
+        assertEquals(CameraPreviewState.Streaming, f.events.last()!!.state)
+
+        f.output.dispose()
+        current.finish()
+        verify(replacement).release()
+    }
+
     @Test fun `old request completion and camera frame cannot clear replacement output`() {
         val f = Fixture(); val first = f.request(); val second = f.request()
         f.output.onSurfaceRequested(first.request)
@@ -124,12 +155,14 @@ internal class CameraTextureOutputTest {
     }
     private class Fixture {
         val producer = mock(TextureRegistry.SurfaceProducer::class.java)
+        var nextProducer = producer
         val events = mutableListOf<CameraPreviewDescription?>()
         var onPublish: () -> Unit = {}
         val output: CameraTextureOutput
         init {
             doReturn(mock(Surface::class.java)).`when`(producer).surface
-            output = CameraTextureOutput(producer, Executor { it.run() }) { events += it; onPublish() }
+            output = CameraTextureOutput({ nextProducer }, Executor { it.run() }) { events += it; onPublish() }
+            output.enable()
         }
         fun request() = PreviewSurfaceRequest()
     }

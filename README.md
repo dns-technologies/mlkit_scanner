@@ -202,12 +202,46 @@ inside a bounded `Column`. Customize the three visual layers independently with
 | `focusBuilder` | `ScannerFocus.new` | Focus pulse and lock indicator. |
 | `camera` | Required | Standalone camera, logical camera or individual lens selected by the app. |
 | `allowLensSwitching` | `true` | Let a camera group choose the active lens. Set to `false` to use its main lens. |
-| `cameraPaused` | `false` | Freezes preview and stops recognition; camera resources expire after the shutdown grace period. |
+| `fps` | `30` | Target camera frames per second. Must be a positive integer. |
+| `resolution` | `CameraResolution.hd` | Target sensor dimensions for analysis and preview. |
+| `previewEnabled` | `true` | Set to `false` for a black background with the scanner overlay and focus gestures. |
+| `cameraPaused` | `false` | Freezes the last visible frame and stops streaming and recognition. Keeps scanner resources until capture release. |
 | `scanning` | `false` | Enables barcode recognition when the scanner can capture. |
 | `barcodeFormats` | `const {}` | Set of formats to recognize. An empty set enables all supported formats. |
 | `selectBarcode` | `(barcodes) => barcodes.first` | Chooses one barcode per frame. |
 | `scanDelay` | `0` | Milliseconds of cooldown after a successful recognition. |
 | `key` | `null` | Change the key to start a new scanner with the current settings. |
+
+Each scanner can request its own camera settings. For example, to scan with
+lower frame rate and no live preview, use
+
+```dart
+BarcodeScanner(
+  camera: camera,
+  scanning: true,
+  fps: 15,
+  resolution: const CameraResolution.custom(width: 960, height: 540),
+  previewEnabled: false,
+  onScan: onScan,
+)
+```
+
+Choose `CameraResolution.sd` (640×480), `.hd` (1280×720), `.fullHd` (1920×1080)
+or supply positive pixel dimensions before display rotation. The camera chooses
+supported sizes and the closest available frame rate or range. Android may
+negotiate different actual sizes for preview and analysis. The camera frame
+rate is independent of ML Kit processing time and `scanDelay`.
+
+With `previewEnabled: false`, the native camera stops sending preview frames
+to Flutter and discards the last preview frame. When you enable preview again,
+the background stays black until a fresh frame is available. Recognition and
+focus still use `cropRect` while `scanning` is true.
+
+When both `previewEnabled` and `scanning` are false, the scanner waits to open
+the camera or stops an existing stream. The current owner retains the scanner
+and analyzer beyond `cameraShutdownDelay`. Focus gestures are disabled until
+either option is enabled again. The camera then resumes with the latest
+settings. Releasing the capture starts the normal shutdown timer.
 
 A valid `zoomRatio` is finite and greater than zero. The native camera also
 checks its supported minimum and maximum; an unsupported ratio produces an error
@@ -221,11 +255,11 @@ and rebuild to apply a valid configuration.
 
 A scanner displays its preview without recognizing barcodes until `scanning` is
 `true`. Set `scanning: false` to stop recognition while keeping the preview active.
-A manual pause retains the image and settings. Resuming before the shutdown
-deadline reuses the camera; resuming later initializes it again. Camera controls
-apply immediately while the paused capture remains warm. After expiry, settings
-are retained for resume and focus is unavailable. Recognition requires both `scanning: true` and
-`cameraPaused: false`. Changes to `scanDelay` are retained until recognition resumes.
+Set `cameraPaused: true` to freeze the preview and stop the camera stream.
+When streaming resumes, the scanner reuses compatible camera settings and
+applies any changes. The device still needs time to reopen and deliver
+a fresh frame. Recognition
+requires both `scanning: true` and `cameraPaused: false`.
 `scanDelay: 0` removes the successful-result cooldown. After an attempt without
 a barcode, both platforms schedule the next attempt **1000 ms after completion**.
 On Android, a scene change can trigger one extra attempt after at least 150 ms.
@@ -277,6 +311,15 @@ on the selected camera or the pinned lens. The [example](example/lib/main.dart)
 opens the first rear camera with `isLogical == true`, falling back to the first
 standalone rear camera. The picker shows the lenses of each group separately.
 If there are no rear cameras, it waits for a manual selection.
+
+Use `camera.fpsRanges` to inspect the available intervals or
+`camera.supportedFpsFor(CameraResolution.hd)` to list frame rate targets
+for a specific resolution.
+An empty list means the device did not report any targets. On Android each
+target is the upper bound of a supported exposure range. Lenses controlled
+through a logical camera share its frame rate settings. On iOS the list
+includes integer targets for the closest available frame sizes.
+Actual frame rates can vary with the hardware and lighting.
 
 Without point focus, the scanner omits focus feedback. Without a torch,
 requesting `flashEnabled: true` has no effect. Set
@@ -363,8 +406,7 @@ The preview uses centered `BoxFit.cover`, including rotation and front-camera
 mirroring. Tap anywhere on the scanner to request continuous autofocus at the
 **crop center**, or long press to request locked focus there. The touch position
 does not select the focus point. Focus depends on camera capabilities and is
-available only to the current camera owner after startup, including during a warm
-manual pause. It is unavailable after the shutdown deadline.
+available only to the current camera owner while the camera is running.
 
 The default `ScannerFocus` widget pulses a circle at the focus point. A long
 press also reveals a lock that moves to the upper-left corner over 800 ms.
@@ -577,9 +619,8 @@ Review [Settings and defaults](#settings-and-defaults) for validation and timing
 changes. `scanDelay` no longer imposes an initial delay or controls attempts without
 a barcode. Use `scanning: false` to postpone recognition. Use
 [Error handling](#error-handling) to migrate typed callbacks and startup retry.
-Manual pause can now release camera resources; see
-[Navigation and resource lifetime](#navigation-and-resource-lifetime) before
-relying on a camera staying warm.
+Manual pause now stops the stream and retains scanner resources. See
+[Navigation and resource lifetime](#navigation-and-resource-lifetime) for details.
 
 If you imported `widgets/camera_preview.dart` directly, its previous standalone
 camera lifecycle is removed. `CameraPreview` now renders supplied texture metadata;
@@ -636,11 +677,11 @@ Updates made while an operation is pending are coalesced, and the latest setting
 are applied after it completes. Native capture leases and scan subscriptions
 prevent late results from a previous capture reaching a new owner.
 
-The Flutter runtime releases camera, analyzer and texture resources after **300 ms
-without an unpaused capture** by default. During this grace period, recognition is
-disabled but the camera continues streaming into the shared texture. A new capture
-cancels shutdown if it is unpaused; registering a hidden widget does not. Captures arriving during
-disposal wait for it to finish and acquire fresh resources. There is no native idle timer.
+By default, the Flutter runtime disposes camera, analyzer and texture resources
+**300 ms after the owner releases its capture**. During a handoff, an active
+stream can keep running without recognition. A new capture cancels pending
+shutdown. Captures arriving during disposal wait for it to finish and acquire
+fresh resources.
 
 Configure the app-wide grace period before creating scanner widgets:
 
@@ -651,17 +692,17 @@ MLKitUtils.cameraShutdownDelay = const Duration(milliseconds: 500);
 `Duration.zero` disables the grace period; negative values throw `ArgumentError`.
 Changes apply to the next scheduled shutdown and do not reschedule a pending timer.
 
-Manual pause retains a separate preview image and starts the same shutdown timer.
-Native recognition stops, and late results are rejected. Resume before expiry uses
-a new recognition subscription within the same capture. After expiry, the saved
-image remains visible until a fresh stream is ready. Pausing during startup also
-starts the timer, so a pending activation cannot keep the camera alive indefinitely.
+Manual pause retains a separate preview image, stops native frame delivery and
+recognition, and rejects late results. The widget keeps ownership of the scanner,
+analyzer and texture throughout the pause, even with `Duration.zero`. Resuming
+restarts the stream with the latest settings. The saved image stays visible
+until the stream is ready. Hiding or removing the owner can still release its
+capture and start the shutdown timer.
 
 A scanner created with `cameraPaused: true` displays a black cover and waits
 for resume, even if another scanner is still using the camera. This also applies
-when changing the key. A paused scanner that previously owned a capture can
-take back a running camera when returning from another scanner screen. It keeps
-its own frozen image and resumes recognition only when unpaused and enabled.
+when changing the key. Returning to a paused scanner keeps its own frozen
+image visible and waits until resume before requesting the camera again.
 
 Each widget saves its own image before releasing capture, including when hidden
 behind a page without a scanner. Returning to that widget keeps its image visible
@@ -672,10 +713,6 @@ If no camera frame has been painted yet, there is no image to retain. Retention
 failures are reported through `onError`; a saved image is not guaranteed in that case.
 Camera handoff and resource disposal wait for pending image copies. Saved images
 are released when live preview resumes or their widget is disposed.
-
-Changing controls while paused does not extend the shutdown deadline. Resuming
-before expiry cancels it; pausing again starts a new grace period. Capture and
-release remain internal operations, separate from `cameraPaused`.
 
 Cold startup, camera switching, permission dialogs and renderer behavior still
 take time. Capture completion does not measure Flutter's first rendered frame.

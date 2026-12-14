@@ -12,13 +12,6 @@ final class ArgumentUtilsTests: XCTestCase {
         }
     }
 
-    func testOptionalMapTreatsMissingAndNullValuesAsAbsent() throws {
-        XCTAssertNil(try argument(nil).optionalMap("value"))
-        XCTAssertNil(try argument(NSNull()).optionalMap("value"))
-        XCTAssertEqual(try argument(["key": 42]).optionalMap("value")?["key"] as? Int, 42)
-        assertInvalid { _ = try argument("map").optionalMap("value") }
-    }
-
     func testRequiredNestedMapRejectsMissingNullAndNonMapValues() throws {
         XCTAssertEqual(try argument(["key": 42]).requireMap("value")["key"] as? Int, 42)
         for value: Any? in [nil, NSNull(), "map", 42] {
@@ -29,7 +22,6 @@ final class ArgumentUtilsTests: XCTestCase {
     func testFiniteDoublePreservesNumericValuesWithoutApplicationRanges() throws {
         for value in [0.0, -1.0, 2.5, Double.leastNonzeroMagnitude, Double.greatestFiniteMagnitude] {
             XCTAssertEqual(try argument(value).requireFiniteDouble("value"), value)
-            XCTAssertEqual(try argument(value).optionalFiniteDouble("value"), value)
         }
     }
 
@@ -37,14 +29,6 @@ final class ArgumentUtilsTests: XCTestCase {
         for value: Any? in [nil, NSNull(), true, "2.5", Double.nan, Double.infinity, -Double.infinity] {
             assertInvalid { _ = try argument(value).requireFiniteDouble("value") }
         }
-        for value: Any in [true, "2.5", Double.nan, Double.infinity, -Double.infinity] {
-            assertInvalid { _ = try argument(value).optionalFiniteDouble("value") }
-        }
-    }
-
-    func testOptionalFiniteDoubleTreatsMissingAndNullValuesAsAbsent() throws {
-        XCTAssertNil(try argument(nil).optionalFiniteDouble("value"))
-        XCTAssertNil(try argument(NSNull()).optionalFiniteDouble("value"))
     }
 
     func testCodecNumericZeroAndOneRemainNumbers() throws {
@@ -60,7 +44,6 @@ final class ArgumentUtilsTests: XCTestCase {
         assertInvalid { _ = try values.requireInt("value") }
         assertInvalid { _ = try values.requireInt64("value") }
         assertInvalid { _ = try values.requireFiniteDouble("value") }
-        assertInvalid { _ = try values.optionalFiniteDouble("value") }
     }
 
     func testBooleanAcceptsOnlyCoreFoundationBooleans() throws {
