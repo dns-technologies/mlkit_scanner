@@ -2,86 +2,150 @@
 //  MlkitBarcodeScanner.swift
 //  mlkit_scanner
 //
-//  Created by ООО "ДНС Технологии" on 05.03.2021.
+//  Created by DNS Technologies LLC on 05.03.2021.
 //
 
 import Foundation
+import CoreImage
+import UIKit
 import AVFoundation
 import MLKitBarcodeScanning
 import MLKitVision
 
-/// Barcode scanner recognizer, uses MLkit Barcode Scanning API
-class MlkitBarcodeScanner: NSObject, RecognitionHandler {
+/// Recognizes barcodes from camera frames using ML Kit.
+/// Accepts the first available frame of each subscription without an initial cooldown.
+class MlkitBarcodeScanner: NSObject, RecognitionHandler, BarcodeAnalyzing {
+    let barcodeFormats: Int
+    /// ML Kit recognizer reused across camera frames.
     private let scanner: BarcodeScanner
-    private var delay: Int
-    private var isDelayed = false
-    private var cropRect: CropRect?
-    private var isRecognitionInProgress = false
-    
-    var type: RecognitionType = RecognitionType.barcodeRecognition
-    weak var delegate: RecognitionResultDelegate?
-    
-    /// Can the barcode be recognized.
-    ///
-    /// Used for optimization so as not to recognize the barcode on every frame.
-    var canRecognize: Bool {
-        !isDelayed && !isRecognitionInProgress
-    }
-    
-    required init(delay: Int, cropRect: CropRect?) {
-        scanner = BarcodeScanner.barcodeScanner()
-        self.delay = delay
+    /// Admission policy for concurrent frames and recognition cooldowns.
+    private let analysisGate: FrameAnalysisGate
+    /// Protects crop geometry and the current result subscription.
+    private let stateLock = NSLock()
+    /// Core Image context reused to crop submitted frames.
+    private let imageContext = CIContext()
+    /// Recognition rectangle in normalized preview coordinates.
+    private var cropRect: CropRect
+    /// Current result subscription, also the source of eligible frames.
+    private var subscription: ScanResultSubscription?
+
+    init(delay: Int, cropRect: CropRect, barcodeFormats: Int) {
+        self.barcodeFormats = barcodeFormats
+        let formats: BarcodeFormat = barcodeFormats == 0 ? .all : BarcodeFormat(rawValue: barcodeFormats)
+        scanner = BarcodeScanner.barcodeScanner(options: BarcodeScannerOptions(formats: formats))
+        analysisGate = FrameAnalysisGate(successfulScanPeriodMilliseconds: delay)
         self.cropRect = cropRect
         super.init()
-        startDelay()
     }
-    
-    /// Recognizes a barcode on frame [sampleBuffer].
-    func processVideoOutput(sampleBuffer: CMSampleBuffer, scaleX: CGFloat, scaleY: CGFloat, orientation: AVCaptureVideoOrientation) {
-        if (!canRecognize) {
+
+    /// Attempts to recognize all barcodes with raw values in `sampleBuffer`.
+    func processVideoOutput(sampleBuffer: CMSampleBuffer, viewport: CGSize) {
+        stateLock.lock()
+        let listener = subscription
+        stateLock.unlock()
+        guard let listener = listener else { return }
+        processVideoOutput(sampleBuffer: sampleBuffer, viewport: viewport, listener: listener)
+    }
+
+    /// Creates a frame endpoint bound to one concrete result subscription.
+    func input(for listener: ScanResultSubscription) -> RecognitionHandler {
+        ScanInput(scanner: self, listener: listener)
+    }
+
+    /// Analyzes a frame if its subscription is still current and eligible.
+    fileprivate func processVideoOutput(sampleBuffer: CMSampleBuffer, viewport: CGSize, listener: ScanResultSubscription) {
+        stateLock.lock()
+        guard subscription === listener, analysisGate.beginAnalysis() else {
+            stateLock.unlock()
             return
         }
-        isRecognitionInProgress = true
-        
+        let currentCropRect = cropRect
+        stateLock.unlock()
+
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-            isRecognitionInProgress = false
+            analysisGate.completeAnalysis(barcodeFound: false)
             return
         }
-        
+
         let cimage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let image = UIImage(ciImage: cimage, scaleX: scaleX, scaleY: scaleY, orientation: orientation, cropRect: cropRect) else {
-            isRecognitionInProgress = false
+        let geometry = CameraFrameGeometry(source: cimage.extent.size, viewport: viewport)
+        let visible = geometry.recognitionBounds(currentCropRect)
+        guard !visible.isNull, !visible.isEmpty else {
+            analysisGate.completeAnalysis(barcodeFound: false)
             return
         }
-        
+        // CIImage coordinates grow upward; recognition bounds use a top-left origin.
+        let crop = CGRect(x: visible.minX, y: cimage.extent.height - visible.maxY,
+            width: visible.width, height: visible.height)
+        guard let cgImage = imageContext.createCGImage(cimage, from: crop) else {
+            analysisGate.completeAnalysis(barcodeFound: false)
+            return
+        }
+        let image = UIImage(cgImage: cgImage)
+        let size = image.size
         let visionImage = VisionImage(image: image)
         scanner.process(visionImage) { [weak self] features, error in
-            defer { self?.isRecognitionInProgress = false }
-            if let error = error {
-                self?.delegate?.onError(error: error)
+            guard let self = self else { return }
+            guard error == nil, let features = features else {
+                self.analysisGate.completeAnalysis(barcodeFound: false)
                 return
             }
-            guard let features = features, !features.isEmpty else {
-                return
-            }
-            guard let barcode = features.first, let _ = barcode.rawValue else { return }
-            self?.delegate?.onRecognition(result: barcode)
-            self?.startDelay()
+            let barcodes = features.compactMap { $0.scannerBarcode(in: size) }
+            self.analysisGate.completeAnalysis(barcodeFound: !barcodes.isEmpty)
+            guard !barcodes.isEmpty else { return }
+            DispatchQueue.main.async { listener.deliver(barcodes) }
         }
     }
 
+    /// Replaces the current subscription. The callback receives recognized barcodes on the main thread.
+    func subscribe(_ onResult: @escaping ([ScannerBarcode]) -> Void) -> ScanResultSubscription {
+        let listener = ScanResultSubscription(onResult)
+        replaceSubscription(with: listener)
+        return listener
+    }
+
+    /// Cancels recognition on the main thread and suppresses queued results for the previous subscription.
+    func unsubscribe() {
+        replaceSubscription(with: nil)
+    }
+
+    /// Sets the cooldown in milliseconds after a successful recognition.
     func setDelay(delay: Int) {
-        self.delay = delay
+        analysisGate.updateSuccessfulScanPeriod(delay)
     }
 
-    private func startDelay() {
-        isDelayed = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in
-            self?.isDelayed = false
-        }
-    }
-    
+    /// Updates normalized recognition geometry for future frames.
     func updateCropRect(cropRect: CropRect) {
+        stateLock.lock()
         self.cropRect = cropRect
+        stateLock.unlock()
+    }
+
+    /// Changes the active subscription, resets its cooldown and suppresses results for the previous subscription.
+    private func replaceSubscription(with listener: ScanResultSubscription?) {
+        stateLock.lock()
+        let previous = subscription
+        subscription = listener
+        analysisGate.resetCooldown()
+        stateLock.unlock()
+        previous?.cancel()
+    }
+}
+
+/// Recognition endpoint binding a recognizer to one retained result subscription.
+private final class ScanInput: RecognitionHandler {
+    /// Weak reference to the shared recognizer receiving captured frames.
+    private weak var scanner: MlkitBarcodeScanner?
+    /// Result subscription associated with frames from this input.
+    private let listener: ScanResultSubscription
+
+    init(scanner: MlkitBarcodeScanner, listener: ScanResultSubscription) {
+        self.scanner = scanner
+        self.listener = listener
+    }
+
+    /// Submits a frame using the captured listener and viewport geometry.
+    func processVideoOutput(sampleBuffer: CMSampleBuffer, viewport: CGSize) {
+        scanner?.processVideoOutput(sampleBuffer: sampleBuffer, viewport: viewport, listener: listener)
     }
 }

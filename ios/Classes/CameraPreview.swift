@@ -1,394 +1,526 @@
-//
-//  CameraPreview.swift
-//  mlkit_scanner
-//
-//  Created by ООО "ДНС Технологии" on 04.03.2021.
-//
-
-import UIKit
 import AVFoundation
+import UIKit
 
-/// Deleage of camera preview
-protocol CameraPreviewDelegate: NSObject {
-    /// Call delegate on change torch state
-    func onToggleTorch(value: Bool)
-}
-
-class CameraPreview: NSObject, FlutterPlatformView {
-    private let preview: UIContainer
-    private var scaleX, scaleY: CGFloat
-    private var offsetX, offsetY: CGFloat
-    private var focusPoint: CGPoint
-    private var captureSession: AVCaptureSession?
+/// Manages an AVFoundation session, camera controls and preview frame delivery.
+/// Keeps preview orientation aligned with the interface.
+final class CameraPreview: NSObject, CameraPreviewing {
+    /// Preview output receiving frames on main.
+    private let output: CameraPreviewOutput
+    /// Serial owner of AVFoundation session configuration and camera controls.
+    private let queue = DispatchQueue(label: "mlkit_scanner.camera_session", qos: .userInitiated)
+    /// Serial queue for incoming camera sample buffers.
+    private let analysisQueue = DispatchQueue(label: "mlkit_scanner.analysis", qos: .userInitiated)
+    /// Dispatch key identifying work already running on the camera session queue.
+    private let queueKey = DispatchSpecificKey<Void>()
+    /// Capture session accessed on the session queue.
+    private var session: AVCaptureSession?
+    /// Selected capture device accessed on the session queue.
     private var camera: AVCaptureDevice?
+    /// Video output configured on the session queue.
     private var videoOutput: AVCaptureVideoDataOutput?
-    private var previewLayer: AVCaptureVideoPreviewLayer?
-    private let sessionQueue = DispatchQueue.global(qos: .userInitiated)
+    /// Active frame receiver shared by the session and main queues, protected by lifetimeLock.
+    private var frameReceiver: CameraFrameReceiver?
+    /// Thread-safe access to the receiver for the current video stream.
+    private var receiver: CameraFrameReceiver? {
+        get {
+            lifetimeLock.lock()
+            defer {
+                lifetimeLock.unlock()
+            }
+            return frameReceiver
+        }
+        set {
+            lifetimeLock.lock()
+            frameReceiver = newValue
+            lifetimeLock.unlock()
+        }
+    }
+    /// Camera request awaiting configuration or the first preview frame, owned by the main thread.
+    private var pendingRequest: CameraRequest?
+    /// Protects disposal state, the frame receiver and the recognition handler across queues.
+    private let lifetimeLock = NSLock()
+    /// Permanent disposal state shared across camera queues, protected by lifetimeLock.
+    private var isClosed = false
+    /// Whether the camera has been permanently closed to further work.
+    private var closed: Bool {
+        get {
+            lifetimeLock.lock()
+            defer {
+                lifetimeLock.unlock()
+            }
+            return isClosed
+        }
+        set {
+            lifetimeLock.lock()
+            isClosed = newValue
+            lifetimeLock.unlock()
+        }
+    }
+    /// Current viewport geometry owned by the session queue.
+    private var viewport: CGSize?
+    /// Current normalized focus area owned by the session queue.
+    private var crop: CropRect?
+    /// Physical video orientation applied on the session queue.
+    private var orientation: AVCaptureVideoOrientation = .portrait
+    /// Torch observation installed and invalidated on main.
     private var torchObserver: NSKeyValueObservation?
-    
-    private let focusView: FocusView
-    weak var recognitionHandler: RecognitionHandler?
+    /// Camera whose torch changes are currently eligible for delivery on the main thread.
+    private weak var observedDevice: AVCaptureDevice?
+    /// Session notification tokens removed during disposal on main.
+    private var observers: [NSObjectProtocol] = []
+    /// Main-thread interface-orientation notification token.
+    private var orientationObserver: NSObjectProtocol?
+    /// Recognition handler shared across queues, protected by lifetimeLock.
+    private var frameHandler: RecognitionHandler?
+    /// Recognition endpoint for current and future frame receivers.
+    var recognitionHandler: RecognitionHandler? {
+        get {
+            lifetimeLock.lock()
+            defer {
+                lifetimeLock.unlock()
+            }
+            return frameHandler
+        }
+        set {
+            lifetimeLock.lock()
+            frameHandler = newValue
+            lifetimeLock.unlock()
+            receiver?.setHandler(newValue)
+        }
+    }
+    /// Delegate for preview metadata, torch changes and focus permission.
     weak var cameraPreviewDelegate: CameraPreviewDelegate?
-    
-    init(frame: CGRect, offsetX: CGFloat = 0, offsetY: CGFloat = 0) {
-        preview = UIContainer(frame: frame)
-        (scaleX, scaleY) = (frame.width / UIScreen.main.bounds.width, frame.height / UIScreen.main.bounds.height)
-        (self.offsetX, self.offsetY) = (offsetX, offsetY)
-        let focusPoint = CameraPreview.calcFocusPoint(preview: preview, offsetX: offsetX, offsetY: offsetY)
-        self.focusPoint = focusPoint.normalized()
-        focusView = FocusView(frame: preview.frame, point: focusPoint.position())
+    /// Whether native session initialization has completed.
+    private(set) var isInitialized = false
+    /// Whether the selected camera currently reports its torch as active.
+    var isTorchActive: Bool { sync { camera?.isTorchActive ?? false } }
+
+    init(output: CameraPreviewOutput) {
+        self.output = output
         super.init()
-        preview.delegate = self
-        focusView.delegate = self
-        subscribeCaptureSessionStopNotification()
-    }
-    
-    private func subscribeCaptureSessionStopNotification() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(self.onCaptureSessionStart),
-            name: .AVCaptureSessionDidStartRunning,
-            object: nil)
-    }
-    
-    @objc private func onCaptureSessionStart() {
-        clearFocusLock()
-    }
-    
-    private func clearFocusLock() {
-        focusOnCenter(needLock: false)
-        DispatchQueue.main.async { [weak self] in
-            self?.focusView.cancelLockFocus()
-        }
-    }
-    
-    func view() -> UIView {
-        return preview
-    }
-    
-    /// Initialization of the device camera. Initialization runs in non UI thread.
-    /// Result of init caling with closure `completion`.
-    /// Can return `Error` on problem with device camera or app doesn't have permission to use camera.
-    func initCamera(initialZoom: Double?, initialCamera: CameraData?, completion: @escaping (Error?) -> ()) {
-        do {
-            try checkPermission()
-
-            camera = (initialCamera != nil) ? AVCaptureDevice.default(initialCamera!.type, for: .video, position: initialCamera!.position) : createWideAngleCamera()
-            guard let camera = camera else {
-                completion(MlKitPluginError.initCameraError)
-                return
-            }
-
-            let input = try AVCaptureDeviceInput.init(device: camera)
-            captureSession = AVCaptureSession()
-            captureSession?.sessionPreset = .hd1280x720
-            captureSession?.addInput(input)
-
-            if let initialZoom = initialZoom {
-                try setZoom(initialZoom)
-            }
-        } catch {
-            completion(error)
-            return
-        }
-
-        previewLayer = AVCaptureVideoPreviewLayer(session: captureSession!)
-        previewLayer?.videoGravity = .resizeAspectFill
-        previewLayer?.connection?.videoOrientation = getVideoOrieitation()
-        previewLayer?.frame = preview.frame
-        preview.layer.insertSublayer(previewLayer!, at: 0)
-        addFocusView()
-
-        subscribeOrientationChanges()
-        self.observeTorchToggle()
-        sessionQueue.async {  [weak self] in
-            guard let self = self, let session = self.captureSession else {
-                completion(MlKitPluginError.cameraIsNotInitialized)
-                return
-            }
-            self.videoOutput = AVCaptureVideoDataOutput()
-            self.videoOutput?.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
-            self.videoOutput?.setSampleBufferDelegate(self, queue: .global(qos: .userInitiated))
-            session.addOutput(self.videoOutput!)
-            session.startRunning()
-            completion(nil)
-        }
-    }
-
-    /// Sets for scanning camera with `deviceType` and `position`.
-    /// Throws if called without camera initialization or can't use such camera.
-    func setCamera(_ cameraData: CameraData) throws {
-        guard let session = self.captureSession else {
-            throw MlKitPluginError.cameraIsNotInitialized
-        }
-
-        guard let newCamera = AVCaptureDevice.default(cameraData.type, for: .video, position: cameraData.position) else {
-            throw MlKitPluginError.initCameraError
-        }
-
-        let newInput = try AVCaptureDeviceInput.init(device: newCamera)
-
-        session.beginConfiguration()
-        if let currentInput = session.inputs.first {
-            session.removeInput(currentInput)
-        }
-        session.addInput(newInput)
-        session.commitConfiguration()
-
-        camera = newCamera
-
-        torchObserver?.invalidate()
-        observeTorchToggle()
-
-        clearFocusLock()
-    }    
-
-    private func createWideAngleCamera() -> AVCaptureDevice? {
-        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
-    }
-
-    private func addFocusView() {
-        preview.addSubview(focusView)
-    }
-
-    /// Calculates the focus point relative to center of the screen with offsets `offsetX` and `offsetY`
-    private class func calcFocusPoint(preview: UIContainer, offsetX: CGFloat, offsetY: CGFloat) -> FocusPoint {
-        return FocusPoint(frame: preview.frame, offsetX: offsetX, offsetY: offsetY)
-    }
-
-    /// Сhanges focus around the center
-    func changeFocusCenter(offsetX: CGFloat, offsetY: CGFloat) {
-        (self.offsetX, self.offsetY) = (offsetX, offsetY)
-        let focusPoint = CameraPreview.calcFocusPoint(preview: preview, offsetX: offsetX, offsetY: offsetY)
-        self.focusPoint = focusPoint.normalized()
-        focusView.changeFocusPoint(point: focusPoint.position())
-    }
-
-    /// Toggle of the device flash. Throws `MlKitPluginError.cameraIsNotInitialized` if try toggle without camera initialization,
-    /// or `MlKitPluginError.deviceHasNotFlash` if device doesn't have flash.
-    func toggleFlash() throws {
-        guard let session = captureSession, session.isRunning, let camera = camera, camera.isConnected else {
-            throw MlKitPluginError.cameraIsNotInitialized
-        }
-        if (camera.hasTorch) {
-            try camera.lockForConfiguration()
-            camera.torchMode = camera.torchMode == AVCaptureDevice.TorchMode.off ? .on : .off
-            camera.unlockForConfiguration()
-        } else {
-            throw MlKitPluginError.deviceHasNotFlash
-        }
-    }
-
-    /// Update constraints of the `CameraPreview`.
-    func updateConstraints(width: CGFloat, height: CGFloat) {
-        preview.updateSizeConstraints(width: width, height: height)
-    }
-
-    /// Pause a `CaptureSession`, runs in non UI thread.
-    /// Result caling by closure `completion`.
-    func pauseCamera(completion: @escaping () -> ()) {
-        sessionQueue.async { [weak self] in
+        output.setPreviewListener { [weak self] description in
             guard let self = self else { return }
-            if let session = self.captureSession, session.isRunning {
-                session.stopRunning()
-            }
-            completion()
+            self.cameraPreviewDelegate?.onPreviewChanged(self, description: description)
         }
+        queue.setSpecific(key: queueKey, value: ())
+        orientationObserver = NotificationCenter.default.addObserver(forName: UIDevice.orientationDidChangeNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.updateOrientation() }
     }
 
-    /// Resume a `CaptureSession`, runs in non UI thread.
-    /// Result caling by closure `completion`.
-    /// Can return `Error` on try resume non initialized camera.
-    func resumeCamera(completion: @escaping (Error?) -> ()) {
-        sessionQueue.async { [weak self] in
-            guard let session = self?.captureSession, let camera = self?.camera, camera.isConnected else {
-                completion(MlKitPluginError.cameraIsNotInitialized)
-                return
-            }
-            if (!session.isRunning) {
-                session.startRunning()
-            }
-            completion(nil)
-        }
-    }
-
-    /// Release device camera resources. Must call this method when camera is no longer needed.
-    func dispose() {
-        torchObserver?.invalidate()
-        NotificationCenter.default.removeObserver(self)
-        previewLayer?.removeFromSuperlayer()
-        previewLayer = nil
-        captureSession?.stopRunning()
-        captureSession = nil
-        camera = nil
-        videoOutput = nil
-    }
-
-    func addSubview(_ view: UIView) {
-        preview.insertSubview(view, belowSubview: focusView)
-    }
-
-    private func subscribeOrientationChanges() {
-        NotificationCenter.default.addObserver(self, selector: #selector(self.onOrientationChanges), name: UIApplication.didChangeStatusBarOrientationNotification, object: nil)
-    }
-
-    @objc private func onOrientationChanges() {
-        previewLayer?.connection?.videoOrientation = getVideoOrieitation()
-    }
-
-    private func checkPermission() throws {
-        let status = AVCaptureDevice.authorizationStatus(for: .video)
-
-        switch status {
-        case .authorized:
-            return
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { granted in
-                /// TODO - Доработать логику результата запросов прав
-                return
-            }
-        default:
-            throw MlKitPluginError.authorizationCameraError
-        }
-    }
-
-    private func getVideoOrieitation() -> AVCaptureVideoOrientation{
-        switch UIApplication.shared.statusBarOrientation {
-        case .landscapeRight:
-            return .landscapeRight
-        case .landscapeLeft:
-            return .landscapeLeft
-        case .portrait:
-            return .portrait
-        case .portraitUpsideDown:
-            return .portraitUpsideDown
-        default:
-            return .portrait
-        }
-    }
-
-    func setZoom(_ value: Double) throws {
-        guard let camera = camera else {
-            throw MlKitPluginError.cameraIsNotInitialized
-        }
-        try camera.lockForConfiguration()
-        // value in Range from 0 to 1, ios range from 1 to maxAvailableVideoZoomFactor
-        let zoom = 1 + CGFloat(value) * 5
-        camera.videoZoomFactor = min(zoom, camera.maxAvailableVideoZoomFactor)
-        camera.unlockForConfiguration()
-    }
-    
-    private func observeTorchToggle() {
-        torchObserver = camera?.observe(\.isTorchActive, options: .new) { [weak self] _, observable in
-            guard let isActive = observable.newValue else { return }
-            self?.cameraPreviewDelegate?.onToggleTorch(value: isActive)
-        }
-    }
-}
-
-extension CameraPreview: AVCaptureVideoDataOutputSampleBufferDelegate {
-    
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        recognitionHandler?.processVideoOutput(sampleBuffer: sampleBuffer, scaleX: scaleX, scaleY: scaleY, orientation: connection.videoOrientation)
-    }
-}
-
-extension CameraPreview: FocusViewDelegate {
-    
-    func onFocus() {
-        focusOnCenter(needLock: false)
-    }
-    
-    func onLockFocus() {
-        focusOnCenter(needLock: true)
-    }
-    
-    private func focusOnCenter(needLock: Bool) {
-        guard let camera = camera else {
+    /// Initializes the native camera session and reports completion on main.
+    func initCamera(_ data: CameraData, completion: @escaping (Error?) -> Void) {
+        guard !closed else {
+            completion(MlKitPluginError.cameraSessionDisposed)
             return
         }
+        updateOrientation()
+        queue.async { [weak self] in
+            guard let self = self, !self.closed else {
+                DispatchQueue.main.async {
+                    completion(MlKitPluginError.cameraSessionDisposed)
+                }
+                return
+            }
+            do {
+                let camera = try CameraUtil.resolve(data)
+                let input = try AVCaptureDeviceInput(device: camera)
+                let video = AVCaptureVideoDataOutput()
+                video.alwaysDiscardsLateVideoFrames = true
+                // BGRA avoids a YUV color conversion in Flutter's external texture renderer.
+                video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)]
+                let session = AVCaptureSession()
+                session.beginConfiguration()
+                do {
+                    defer { session.commitConfiguration() }
+                    guard session.canAddInput(input) else { throw MlKitPluginError.initCameraError }
+                    session.addInput(input)
+                    guard session.canAddOutput(video) else { throw MlKitPluginError.initCameraError }
+                    session.addOutput(video)
+                }
+                self.session = session
+                self.camera = camera
+                self.videoOutput = video
+                DispatchQueue.main.async {
+                    guard !self.closed else {
+                        completion(MlKitPluginError.cameraSessionDisposed)
+                        return
+                    }
+                    self.observeSession(session)
+                    self.isInitialized = true
+                    self.observeTorch(camera)
+                    completion(nil)
+                }
+            } catch { DispatchQueue.main.async { completion(error) } }
+        }
+    }
+
+    /// Selects the capture device while preserving the session on failure.
+    private func setCamera(_ data: CameraData) throws {
+        let device = try sync {
+            guard let session = session, !closed else { throw MlKitPluginError.cameraIsNotInitialized }
+            let device = try CameraUtil.resolve(data)
+            if camera?.uniqueID == device.uniqueID { return device }
+            let input = try AVCaptureDeviceInput(device: device)
+            let previous = session.inputs
+            session.beginConfiguration()
+            defer { session.commitConfiguration() }
+            previous.forEach(session.removeInput)
+            guard session.canAddInput(input) else {
+                previous.filter(session.canAddInput).forEach(session.addInput)
+                throw MlKitPluginError.initCameraError
+            }
+            session.addInput(input)
+            camera = device
+            return device
+        }
+        DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.observeTorch(device) } }
+    }
+
+    /// Starts frame delivery for the current stream and discards pending frames from the previous receiver.
+    private func installReceiver(for start: CameraRequest, viewport: CGSize, previewEnabled: Bool) {
+        receiver?.close()
+        let present: (CameraFrameReceiver, CVPixelBuffer) -> Void = { [weak self, weak start] receiver, buffer in
+            guard let self = self, !self.closed, self.receiver === receiver else { return }
+            self.output.present(buffer)
+            if let start = start { self.finish(start, error: nil) }
+        }
+        let receiver = CameraFrameReceiver(viewport: viewport, onPreview: previewEnabled ? present : nil)
+        self.receiver = receiver
+        receiver.setHandler(recognitionHandler)
+        videoOutput?.setSampleBufferDelegate(receiver, queue: analysisQueue)
+        configureOrientation()
+    }
+
+    /// Waits for the first visible frame only when the capture has a preview.
+    func resumeCamera(previewEnabled: Bool, completion: @escaping (Error?) -> Void) {
+        let request = beginRequest(completion)
+        queue.async { [weak self, weak request] in
+            guard let self = self, let request = request else { return }
+            guard request.active, !self.closed, let session = self.session, let viewport = self.viewport else {
+                DispatchQueue.main.async {
+                    self.finish(request, error: MlKitPluginError.cameraIsNotInitialized)
+                }
+                return
+            }
+            self.installReceiver(for: request, viewport: viewport, previewEnabled: previewEnabled)
+            if !session.isRunning { session.startRunning() }
+            if !session.isRunning {
+                DispatchQueue.main.async { self.finish(request, error: MlKitPluginError.initCameraError) }
+            } else if !previewEnabled {
+                DispatchQueue.main.async {
+                    guard request.active else { return }
+                    self.output.clear()
+                    self.finish(request, error: nil)
+                }
+            }
+        }
+    }
+
+    /// Starts a preparation or first-frame request and cancels any unfinished request.
+    private func beginRequest(_ completion: @escaping (Error?) -> Void) -> CameraRequest {
+        let request = CameraRequest(completion)
+        let previous = pendingRequest
+        pendingRequest = request
+        previous?.finish(MlKitPluginError.cameraSessionDisposed)
+        return request
+    }
+
+    /// Delivers the current request's result once on the main thread. Late results from earlier requests are ignored.
+    private func finish(_ request: CameraRequest, error: Error?) {
+        guard pendingRequest === request else { return }
+        pendingRequest = nil
+        request.finish(error)
+    }
+
+    /// Cancels the current preparation or first-frame response.
+    func cancelPendingStart() {
+        if let request = pendingRequest { finish(request, error: MlKitPluginError.cameraSessionDisposed) }
+    }
+
+    /// Applies capture settings and viewport geometry before starting the stream.
+    func prepare(_ settings: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void) {
+        let request = beginRequest(completion)
+        queue.async { [weak self] in
+            guard let self = self, request.active, !self.closed else { return }
+            var failure: Error?
+            do {
+                try self.setCamera(settings.camera)
+                self.receiver?.close()
+                self.receiver = nil
+                try self.configureStream(settings.stream)
+                self.updateGeometry(geometry)
+                self.setCropArea(settings.cropRect)
+                self.resetFocus()
+                try self.setZoomRatio(settings.zoomRatio)
+                try self.setFlash(settings.torchEnabled)
+            } catch { failure = error }
+            DispatchQueue.main.async {
+                guard request.active, !self.closed else { return }
+                self.output.clear()
+                self.finish(request, error: failure)
+            }
+        }
+    }
+
+    /// Applies a format and its frame duration together on the session queue.
+    private func configureStream(_ stream: CameraStreamOptions) throws {
+        guard let session = session else { throw MlKitPluginError.cameraIsNotInitialized }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        try withCamera(message: "Failed to configure camera stream") { device in
+            if let format = stream.closestFormat(in: device.formats) {
+                device.activeFormat = format
+            }
+            self.applyFrameDuration(stream, to: device)
+        }
+    }
+
+    /// Keeps the video output, receiver and preview texture connected during a rate change.
+    func setFrameRate(_ stream: CameraStreamOptions) throws {
+        try sync {
+            guard let camera = camera else { throw MlKitPluginError.cameraIsNotInitialized }
+            guard stream.supportsFrameRate(camera.activeFormat) else {
+                return try configureStream(stream)
+            }
+            try withCamera(message: "Failed to update camera frame rate") { device in
+                self.applyFrameDuration(stream, to: device)
+            }
+        }
+    }
+
+    /// Expands the allowed duration interval before tightening it to the requested rate.
+    private func applyFrameDuration(_ stream: CameraStreamOptions, to device: AVCaptureDevice) {
+        let duration = stream.frameDuration(for: device.activeFormat)
+        if CMTimeCompare(duration, device.activeVideoMaxFrameDuration) > 0 {
+            device.activeVideoMaxFrameDuration = duration
+            device.activeVideoMinFrameDuration = duration
+        } else {
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+        }
+    }
+
+    /// Stops capture and keeps the last frame only for a visible paused preview.
+    func pauseCamera(retainPreview: Bool, completion: @escaping () -> Void) {
+        cancelPendingStart()
+        receiver?.close()
+        queue.async { [weak self] in
+            self?.receiver?.close()
+            if let session = self?.session, session.isRunning { session.stopRunning() }
+            DispatchQueue.main.async {
+                if retainPreview { self?.output.pause() }
+                else { self?.output.clear() }
+                completion()
+            }
+        }
+    }
+
+    /// Applies the requested torch state or reports unsupported hardware.
+    func setFlash(_ enabled: Bool) throws {
+        try withCamera(message: "Failed to set camera torch to \(enabled)") { camera in
+            guard camera.hasTorch else {
+                if enabled {
+                    throw MlKitPluginError.deviceHasNotFlash
+                }
+                return
+            }
+            let mode: AVCaptureDevice.TorchMode = enabled ? .on : .off
+            guard camera.isTorchModeSupported(mode) else { throw MlKitPluginError.deviceHasNotFlash }
+            camera.torchMode = mode
+        }
+    }
+
+    /// Applies an absolute zoom factor to the selected camera.
+    func setZoomRatio(_ value: Double) throws {
+        try withCamera(message: "Failed to set camera zoom ratio to \(value)") { camera in
+            let zoom = CGFloat(value)
+            guard zoom.isFinite, zoom >= camera.minAvailableVideoZoomFactor, zoom <= camera.maxAvailableVideoZoomFactor else { throw MlKitPluginError.invalidArguments }
+            camera.videoZoomFactor = zoom
+        }
+    }
+
+    /// Best-effort restoration of continuous focus before capture.
+    func resetFocus() {
+        try? focus(locked: false)
+    }
+
+    /// Applies autofocus and exposure modes at the recognition-area center.
+    func focus(locked: Bool) throws {
+        try withCamera(message: locked ? "Failed to lock camera focus" : "Failed to restore continuous camera focus") { camera in
+            guard camera.supportsPointFocus else { return }
+            guard let crop = crop, let viewport = viewport else { throw MlKitPluginError.cameraIsNotInitialized }
+            let dimensions = receiver?.latestSize ?? orientedSize(of: camera.activeFormat)
+            let geometry = CameraFrameGeometry(source: dimensions, viewport: viewport)
+            var point = geometry.normalizedPoint(CGPoint(x: (1 + crop.offsetX) / 2, y: (1 + crop.offsetY) / 2))
+            if camera.position == .front { point.x = 1 - point.x }
+            switch orientation {
+            case .portrait: point = CGPoint(x: point.y, y: 1 - point.x)
+            case .portraitUpsideDown: point = CGPoint(x: 1 - point.y, y: point.x)
+            case .landscapeLeft: point = CGPoint(x: 1 - point.x, y: 1 - point.y)
+            default: break
+            }
+            camera.focusPointOfInterest = point
+            if camera.isExposurePointOfInterestSupported { camera.exposurePointOfInterest = point }
+            let focus: AVCaptureDevice.FocusMode = locked ? .autoFocus : .continuousAutoFocus
+            let exposure: AVCaptureDevice.ExposureMode = locked ? .autoExpose : .continuousAutoExposure
+            if camera.isFocusModeSupported(focus) { camera.focusMode = focus }
+            if camera.isExposureModeSupported(exposure) { camera.exposureMode = exposure }
+        }
+    }
+
+    /// Frame dimensions for focus before the first oriented buffer arrives.
+    private func orientedSize(of format: AVCaptureDevice.Format) -> CGSize {
+        let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        switch orientation {
+        case .portrait, .portraitUpsideDown: return CGSize(width: Int(size.height), height: Int(size.width))
+        default: return CGSize(width: Int(size.width), height: Int(size.height))
+        }
+    }
+
+    /// Updates the normalized focus area.
+    func setCropArea(_ cropRect: CropRect) {
+        sync { crop = cropRect }
+    }
+
+    /// Updates the viewport used to map preview coordinates into camera frames.
+    func updateGeometry(_ size: CGSize) {
+        sync {
+            viewport = size
+            receiver?.setRecognition(recognitionHandler, viewport: size)
+        }
+    }
+
+    /// Provides exclusive access to the selected camera for device configuration.
+    private func withCamera(message: String, _ action: (AVCaptureDevice) throws -> Void) throws {
         do {
-            try camera.lockForConfiguration()
-            camera.focusPointOfInterest = focusPoint
-            camera.exposurePointOfInterest = focusPoint
-            if (needLock) {
-                camera.exposureMode = .autoExpose
-                camera.focusMode = .autoFocus
-            } else {
-                camera.exposureMode = .continuousAutoExposure
-                camera.focusMode = .continuousAutoFocus
+            try sync {
+                guard !closed, let camera = camera else { throw MlKitPluginError.cameraIsNotInitialized }
+                try camera.lockForConfiguration()
+                defer { camera.unlockForConfiguration() }
+                try action(camera)
             }
-            camera.unlockForConfiguration()
-        } catch {}
+        } catch let error as MlKitPluginError {
+            throw error
+        } catch {
+            throw CameraError(message: message, underlyingError: error)
+        }
+    }
+
+    /// Aligns the camera stream with the interface orientation.
+    private func updateOrientation() {
+        let value: UIInterfaceOrientation
+        if #available(iOS 13.0, *) {
+            value = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.interfaceOrientation }.first ?? .portrait
+        } else { value = UIApplication.shared.statusBarOrientation }
+        let next: AVCaptureVideoOrientation
+        switch value {
+        case .landscapeLeft: next = .landscapeLeft
+        case .landscapeRight: next = .landscapeRight
+        case .portraitUpsideDown: next = .portraitUpsideDown
+        default: next = .portrait
+        }
+        queue.async { [weak self] in
+            self?.orientation = next
+            self?.configureOrientation()
+        }
+    }
+
+    /// Applies orientation and front-camera mirroring to the video connection.
+    private func configureOrientation() {
+        guard let connection = videoOutput?.connection(with: .video) else { return }
+        if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = camera?.position == .front
+        }
+    }
+
+    /// Observes torch changes on the selected device, replacing any previous observation.
+    private func observeTorch(_ device: AVCaptureDevice) {
+        torchObserver?.invalidate()
+        observedDevice = device
+        torchObserver = device.observe(\.isTorchActive, options: .new) { [weak self] device, _ in
+            DispatchQueue.main.async {
+                guard let self = self, !self.closed, self.observedDevice === device else { return }
+                self.cameraPreviewDelegate?.onTorchChanged(self, enabled: device.isTorchActive)
+            }
+        }
+    }
+
+    /// Pauses preview delivery when the native session fails or is interrupted.
+    private func observeSession(_ session: AVCaptureSession) {
+        for name in [NSNotification.Name.AVCaptureSessionRuntimeError, .AVCaptureSessionWasInterrupted] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: session, queue: .main) { [weak self] _ in
+                guard let self = self, !self.closed else { return }
+                self.cancelPendingStart()
+                self.output.pause()
+            })
+        }
+    }
+
+    /// Releases native session resources and completes after texture disposal.
+    func dispose(completion: @escaping () -> Void) {
+        guard !closed else {
+            completion()
+            return
+        }
+        closed = true
+        receiver?.close()
+        cancelPendingStart()
+        torchObserver?.invalidate()
+        torchObserver = nil
+        if let observer = orientationObserver { NotificationCenter.default.removeObserver(observer) }
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        queue.async {
+            self.receiver?.close()
+            self.receiver = nil
+            self.videoOutput?.setSampleBufferDelegate(nil, queue: nil)
+            if let session = self.session, session.isRunning { session.stopRunning() }
+            self.session = nil
+            self.camera = nil
+            self.videoOutput = nil
+            DispatchQueue.main.async {
+                self.output.dispose()
+                completion()
+            }
+        }
+    }
+
+    /// Runs a camera operation synchronously on the session queue, including calls from that queue.
+    private func sync<T>(_ action: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: queueKey) != nil { return try action() }
+        return try queue.sync(execute: action)
     }
 }
 
-extension CameraPreview: UIContainerDelegate {
-    
-    func viewWillLayoutSubviews() {
-        self.scaleX = self.preview.frame.width / UIScreen.main.bounds.width
-        self.scaleY = self.preview.frame.height / UIScreen.main.bounds.height
-        self.previewLayer?.frame = self.preview.frame
-        let focusPoint = CameraPreview.calcFocusPoint(preview: preview, offsetX: offsetX, offsetY: offsetY)
-        self.focusPoint = focusPoint.normalized()
-        focusView.changeFocusPoint(point: focusPoint.position())
-    }
-}
+/// A camera preparation or first-frame request that may finish or be cancelled once.
+private final class CameraRequest {
+    /// Protects access to the pending response from the session and main queues.
+    private let lock = NSLock()
 
-fileprivate protocol UIContainerDelegate: NSObject {
-    /// Called to notify the UIContainerDelegate that view is about to layout its subviews.
-    func viewWillLayoutSubviews()
-}
+    /// Callback that receives the startup error or nil on success, at most once.
+    private var completion: ((Error?) -> Void)?
 
-/// Empty container. Depends on height and width constraints.
-fileprivate class UIContainer : UIView {
+    /// Whether the request still has an unfinished response.
+    var active: Bool {
+        lock.lock()
+        defer {
+            lock.unlock()
+        }
+        return completion != nil
+    }
 
-    private var heightConstraint: NSLayoutConstraint!
-    private var widthConstraint: NSLayoutConstraint!
-    weak var delegate: UIContainerDelegate?
-    
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        translatesAutoresizingMaskIntoConstraints = false
-        heightConstraint = heightAnchor.constraint(equalToConstant: frame.height)
-        widthConstraint = widthAnchor.constraint(equalToConstant: frame.width)
-        heightConstraint.isActive = true
-        widthConstraint.isActive = true
+    init(_ completion: @escaping (Error?) -> Void) {
+        self.completion = completion
     }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        delegate?.viewWillLayoutSubviews()
-    }
-    
-    func updateSizeConstraints(width: CGFloat, height: CGFloat) {
-        heightConstraint.constant = height
-        widthConstraint.constant = width
-        updateConstraints()
-    }
-}
 
-/// Camera focus point.
-fileprivate class FocusPoint {
-    private let point: CGPoint
-    private let frame: CGRect
-    
-    init(frame: CGRect, offsetX: CGFloat, offsetY: CGFloat) {
-        self.point = CGPoint(x: (frame.midX + frame.midX * offsetX) / frame.maxX, y: (frame.midY + frame.midY * offsetY) / frame.maxY)
-        self.frame = frame
-    }
-    
-    /// Returns the coordinates of a focus point.
-    func position() -> CGPoint {
-        return CGPoint(x: point.x * frame.maxX, y: point.y * frame.maxY)
-    }
-    
-    /// Returns the normalized focus point.
-    func normalized() -> CGPoint {
-        return point;
+    /// Reports success, failure or cancellation once. Further completion attempts have no effect.
+    func finish(_ error: Error?) {
+        lock.lock()
+        let callback = completion
+        completion = nil
+        lock.unlock()
+        callback?(error)
     }
 }
