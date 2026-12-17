@@ -11,6 +11,7 @@ import com.dns_technologies.mlkit_scanner.scanner.components.analyzer.ImageBarco
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Camera
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraAvailability
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
+import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraStreamOptions
 import com.dns_technologies.mlkit_scanner.scanner.models.Barcode
 import com.dns_technologies.mlkit_scanner.scanner.models.RecognizeVisorCropRect
 import com.dns_technologies.mlkit_scanner.utils.ExceptionCollector
@@ -78,6 +79,8 @@ internal class Scanner(
             ControlState.Applied, ControlState.FocusChanged -> confirmedConfiguration
             ControlState.Unknown, ControlState.Interrupted -> null
         }
+    /** Confirmed target in frames per second, or null while the device cannot report it. */
+    private val activeFps: Int? get() = camera.targetFps?.takeIf { it > 0 }
     /** Latest recognition region, published from controls to the analysis worker. */
     @Volatile private lateinit var cropArea: RecognizeVisorCropRect
     /** Frame processing and recognition subscriptions shared across camera captures. */
@@ -86,7 +89,7 @@ internal class Scanner(
     /** Terminal failure published to control and analysis threads. */
     @Volatile private var closeCause: Throwable? = null
     /** Current camera-control coroutine, replaced or cancelled by subsequent work. */
-    private var operation: Deferred<Unit>? = null
+    private var operation: Deferred<*>? = null
     /** Whether the pending control is a focus request that another gesture may replace. */
     private var operationIsFocus = false
     /** Active subscription lifetime used to reject queued results from older scans. */
@@ -114,74 +117,165 @@ internal class Scanner(
         camera.updateGeometry(target.size)
     }
 
-    /** Applies capture settings and starts the camera; requires granted camera permission. */
-    suspend fun capture(configuration: ScannerConfiguration) {
-        if (viewId == null) return
+    /**
+     * Starts capture with camera permission already granted.
+     * Returns all recoverable rejections, or null when no adjustment was needed.
+     */
+    suspend fun capture(configuration: ScannerConfiguration): List<SettingRejection<*>>? {
+        if (viewId == null) return null
         if (controls == ControlState.Interrupted) controls = ControlState.Unknown
         val capture = Any()
         pendingCapture = capture
         // Camera2 may still deliver frames from the previous zoom, AF or torch configuration.
         analysis.pause()
-        runOperation { id ->
+        val rejections = runOperation { id ->
             currentCoroutineContext().ensureActive()
-            awaitCameraReady(configuration)
+            val rate = prepareStream(configuration)
             cropArea = configuration.cropArea
-            applyControls(id, configuration)
+            val result = applyControls(id, configuration, rate)
             if (pendingCapture !== capture) throw CancellationException("Camera configuration was interrupted")
             analyzer.barcodeFormats = configuration.barcodeFormats
             pendingCapture = null
             scan?.resumeIfReady()
+            result
         }
         if (pendingCapture === capture) throw CancellationException("Camera configuration was interrupted")
+        return rejections?.takeIf { it.isNotEmpty() }
     }
 
-    /** Applies device controls in capture order, publishing the snapshot only after all acknowledgments. */
-    private suspend fun applyControls(id: Int, configuration: ScannerConfiguration) {
+    /** Opens the requested stream. Only a rate change on an otherwise unchanged stream can fail independently. */
+    private suspend fun prepareStream(configuration: ScannerConfiguration): SettingRejection<Int>? {
+        val previous = appliedConfiguration
+        val stream = configuration.stream
+        val rateOnly = previous != null && previous.camera == configuration.camera &&
+            previous.stream.fps != stream.fps && previous.stream.copy(fps = stream.fps) == stream
+        return applySetting("fps", stream.fps, fallback = { if (rateOnly) activeFps ?: previous?.stream?.fps else null }) {
+            awaitCameraReady(configuration)
+            activeFps ?: stream.fps
+        }
+    }
+
+    /** Reports a change in analysis dimensions when the active camera exposes its frame size. */
+    private fun adjustedResolution(stream: CameraStreamOptions) = camera.analysisSize
+        ?.takeIf { it.width != stream.width || it.height != stream.height }
+        ?.let { SettingRejection("resolution", it) }
+
+    /**
+     * Confirms the capture settings together after all independent controls have run.
+     * A reopened device must restore its retained controls before recognition can resume.
+     */
+    private suspend fun applyControls(
+        id: Int,
+        configuration: ScannerConfiguration,
+        streamRate: SettingRejection<Int>? = null,
+    ): List<SettingRejection<*>> {
         val context = currentCoroutineContext()
         context.ensureActive()
         val job = context[Job]
         captureControls = job
         try {
-            val previous = appliedConfiguration
-            if (controls == ControlState.Interrupted) control(id) { camera.setFrameRate(configuration.stream.fps) }
-            // Focus reset can wait for a camera frame; apply framing before that wait.
-            if (previous?.zoomRatio != configuration.zoomRatio)
-                control(id) { camera.setZoomRatio(configuration.zoomRatio) }
-            if (controls != ControlState.Applied) control(id, camera::resetFocus)
-            if (previous?.torchEnabled != configuration.torchEnabled ||
-                camera.torchEnabled != configuration.torchEnabled
-            ) {
-                control(id) { camera.setTorch(configuration.torchEnabled) }
-            }
+            val stream = configuration.stream
+            val rate = if (controls == ControlState.Interrupted) applyFrameRate(id, stream.fps) else streamRate
+            // Focus reset can wait for a camera frame, so apply framing first.
+            val zoom = applyZoom(id, configuration.zoomRatio)
+            resetFocus(id)
+            val torch = applyTorch(id, configuration.torchEnabled)
+
             context.ensureActive()
             if (!camera.isReady) throw CancellationException("Camera configuration was interrupted")
-            confirmedConfiguration = if (configuration.cropArea == cropArea) configuration else configuration.copy(cropArea = cropArea)
+            confirmedConfiguration = configuration.copy(
+                cropArea = cropArea,
+                stream = stream.copy(fps = rate?.actual ?: stream.fps),
+                zoomRatio = zoom?.actual ?: configuration.zoomRatio,
+                torchEnabled = torch?.actual ?: configuration.torchEnabled,
+            )
             controls = ControlState.Applied
+            return listOfNotNull(rate, adjustedResolution(stream), zoom, torch)
         } finally {
             if (captureControls === job) captureControls = null
         }
     }
 
-    /** Updates the frame rate while keeping recognition and preview subscriptions active. */
+    /** Resets point focus when needed. A recoverable focus failure leaves other controls available. */
+    private suspend fun resetFocus(id: Int) {
+        if (controls == ControlState.Applied) return
+        try {
+            control(id, camera::resetFocus)
+        } catch (error: PluginError.CameraError) {
+            if (!camera.isReady || isDisposed) throw error
+            Log.w(PluginConstants.LOG_TAG, "Camera focus reset failed", error)
+        }
+    }
+
+    /** Updates the target frame rate and retains the rate accepted by the camera. */
     suspend fun setFrameRate(fps: Int) = updateControl { id ->
-        control(id) { camera.setFrameRate(fps) }
-        confirmedConfiguration = confirmedConfiguration?.let { it.copy(stream = it.stream.copy(fps = fps)) }
+        val rejection = applyFrameRate(id, fps)
+        confirmedConfiguration = confirmedConfiguration?.let { it.copy(stream = it.stream.copy(fps = rejection?.actual ?: fps)) }
+        rejection
     }
 
-    /** Sets the absolute zoom ratio and waits for the camera to acknowledge the change. */
+    /** Updates the retained absolute zoom factor. */
     suspend fun setZoomRatio(value: Float) = updateControl { id ->
-        if (appliedConfiguration?.zoomRatio != value) {
-            control(id) { camera.setZoomRatio(value) }
-            confirmedConfiguration = confirmedConfiguration?.copy(zoomRatio = value)
-        }
+        val rejection = applyZoom(id, value)
+        confirmedConfiguration = confirmedConfiguration?.copy(zoomRatio = rejection?.actual ?: value)
+        rejection
     }
 
-    /** Sets the torch state and waits for the camera to acknowledge the change. */
+    /** Updates the retained torch state. */
     suspend fun setTorch(enabled: Boolean) = updateControl { id ->
-        if (appliedConfiguration?.torchEnabled != enabled || camera.torchEnabled != enabled) {
-            control(id) { camera.setTorch(enabled) }
-            confirmedConfiguration = confirmedConfiguration?.copy(torchEnabled = enabled)
+        val rejection = applyTorch(id, enabled)
+        confirmedConfiguration = confirmedConfiguration?.copy(torchEnabled = rejection?.actual ?: enabled)
+        rejection
+    }
+
+    /** Reports the nearest supported target or retains the last confirmed rate on failure. */
+    private suspend fun applyFrameRate(id: Int, fps: Int) =
+        applySetting("fps", fps, fallback = { activeFps ?: confirmedConfiguration?.stream?.fps }) {
+            control(id) { camera.setFrameRate(fps) }
+            activeFps ?: fps
         }
+
+    /** Retains the device's current zoom factor if a change fails. */
+    private suspend fun applyZoom(id: Int, zoom: Float) =
+        applySetting("zoomRatio", zoom, fallback = { camera.zoomRatio?.takeIf { it > 0 } }) {
+            if (appliedConfiguration?.zoomRatio != zoom) control(id) { camera.setZoomRatio(zoom) }
+            zoom
+        }
+
+    /** Retains the observed torch state on failure. A missing torch is always off. */
+    private suspend fun applyTorch(id: Int, enabled: Boolean) =
+        applySetting("torchEnabled", enabled, fallback = { if (it === PluginError.DeviceHasNotFlash) false else camera.torchEnabled }) {
+            if (appliedConfiguration?.torchEnabled != enabled || camera.torchEnabled != enabled) {
+                control(id) { camera.setTorch(enabled) }
+            }
+            enabled
+        }
+
+    /**
+     * Returns null for an exact match and the actual value for a rejection or adjustment.
+     * Session loss, failed restoration and unknown fallback values stop the operation.
+     */
+    private suspend fun <T : Any> applySetting(
+        field: String,
+        requested: T,
+        fallback: (PluginError) -> T?,
+        apply: suspend () -> T,
+    ): SettingRejection<T>? {
+        val actual = try {
+            apply()
+        } catch (error: PluginError) {
+            if (!canRecover(error)) throw error
+            val retained = fallback(error) ?: throw error
+            return SettingRejection(field, retained, error)
+        }
+        return if (actual == requested) null else SettingRejection(field, actual)
+    }
+
+    /** Only individual control failures on a live camera permit the remaining changes to run. */
+    private fun canRecover(error: PluginError): Boolean {
+        if (isDisposed || !camera.isReady || controls == ControlState.Interrupted) return false
+        return error is PluginError.CameraError || error === PluginError.InvalidArguments ||
+            error === PluginError.DeviceHasNotFlash || error === PluginError.DeviceHasNotZoom
     }
 
     /**
@@ -366,9 +460,9 @@ internal class Scanner(
     }
 
     /** Orders incremental changes after restoration without delaying a replacement capture. */
-    private suspend fun updateControl(action: suspend (Int) -> Unit) {
+    private suspend fun <T> updateControl(action: suspend (Int) -> T): T? {
         if (controls == ControlState.Interrupted && camera.isReady) operation?.await()
-        runOperation(action = action)
+        return runOperation(action = action)
     }
 
     /**
@@ -400,9 +494,9 @@ internal class Scanner(
         }
     }
 
-    /** Tracks the current camera-control job and cancels a superseded operation. */
-    private suspend fun runOperation(isFocus: Boolean = false, action: suspend (Int) -> Unit) {
-        val id = viewId ?: return
+    /** Cancels superseded work and returns the result, or null if ownership is absent or revoked. */
+    private suspend fun <T> runOperation(isFocus: Boolean = false, action: suspend (Int) -> T): T? {
+        val id = viewId ?: return null
         val work = scope.async(start = CoroutineStart.LAZY) {
             try {
                 action(id)
@@ -417,11 +511,12 @@ internal class Scanner(
             if (previous != null) invalidateCameraSettings()
             previous?.cancel()
             work.start()
-            work.await()
+            return work.await()
         } catch (error: CancellationException) {
             if (operation === work) invalidateCameraSettings()
             closeCause?.let { throw it }
             if (operation === work) throw error
+            return null
         } catch (error: Exception) {
             if (operation === work) invalidateCameraSettings()
             throw error
@@ -448,7 +543,16 @@ internal class Scanner(
     }
 
     /** Hardware state relative to the last successfully applied configuration. */
-    private enum class ControlState { Unknown, Applied, FocusChanged, Interrupted }
+    private enum class ControlState {
+        /** The next capture must confirm every control. */
+        Unknown,
+        /** All retained controls match the active camera. */
+        Applied,
+        /** Zoom and torch remain confirmed after a focus gesture. */
+        FocusChanged,
+        /** The device must restore its retained controls before delivering frames. */
+        Interrupted,
+    }
 
     /**
      * Recognition subscription for one capture. Queued results expire with this subscription,

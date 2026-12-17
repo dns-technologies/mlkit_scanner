@@ -158,7 +158,7 @@ class _ScannerPageState extends State<ScannerPage> {
               camera: widget.camera,
               zoomRatio: 1,
               flashEnabled: false,
-              cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5),
+              cropRect: const CropRect.symmetric(horizontal: .1, vertical: .25),
               cameraPaused: _paused,
               scanning: _scanning,
               scanDelay: 100,
@@ -210,6 +210,9 @@ inside a bounded `Column`. Customize the three visual layers independently with
 | `barcodeFormats` | `const {}` | Set of formats to recognize. An empty set enables all supported formats. |
 | `selectBarcode` | `(barcodes) => barcodes.first` | Chooses one barcode per frame. |
 | `scanDelay` | `0` | Milliseconds of cooldown after a successful recognition. |
+| `onSettingsStart` | `null` | Called when the scanner starts applying settings. |
+| `onSettingsResult` | `null` | Receives an immutable list of adjustments and rejections. An empty list means success. |
+| `onError` | `null` | Handles critical failures such as denied camera access or a lost session. |
 | `key` | `null` | Change the key to start a new scanner with the current settings. |
 
 Each scanner can request its own camera settings. For example, to scan with
@@ -249,15 +252,12 @@ and analyzer beyond `cameraShutdownDelay`. Focus gestures are disabled until
 either option is enabled again. The camera then resumes with the latest
 settings. Releasing the capture starts the normal shutdown timer.
 
-A valid `zoomRatio` is finite and greater than zero. The native camera also
-checks its supported minimum and maximum; an unsupported ratio produces an error
-instead of being clamped. The public API does not expose zoom-range discovery.
-Enabling the torch on a camera without one also produces an error.
+A valid `zoomRatio` is finite, positive and within the selected camera's
+`minZoomRatio` and `maxZoomRatio`. The native camera also checks its current limits.
 
-`scanDelay` must be an integer from `0` to `2147483647`. Crop scales must be finite
-and positive; offsets must be finite. Invalid configuration is reported through
-`onError` without replacing the last accepted settings. Correct the properties
-and rebuild to apply a valid configuration.
+`scanDelay` must be an integer from `0` to `2147483647`. Crop insets must be finite
+and leave a positive width and height. Invalid fields keep their last accepted
+value or use a safe initial value. Independent changes can still take effect.
 
 A scanner displays its preview without recognizing barcodes until `scanning` is
 `true`. Set `scanning: false` to stop recognition while keeping the preview active.
@@ -276,11 +276,9 @@ in-flight analysis finishes. Analysis duration and frame availability also affec
 the interval between results, so `scanDelay` is not a fixed scan rate. Changing
 `scanDelay` during an active scan affects future successful-result cooldowns.
 
-Zoom, flash and crop changes from the same widget update share one native
-`updateCameraSettings` call containing only changed fields. The reply waits for
-all requested controls. Hardware changes are sequential, not an atomic transaction;
-a control failure is delivered through `onError` and the next settings update
-reapplies the full current configuration.
+FPS, zoom, flash and crop changes from the same widget update share a native
+`updateCameraSettings` call containing only changed fields. The scanner tries
+each independent control and collects the results before notifying the app.
 
 On Android, if the device closes and reopens during a capture, recognition
 waits for the last confirmed zoom and torch settings and a focus reset.
@@ -327,33 +325,34 @@ through a logical camera share its frame rate settings. On iOS the list
 includes integer targets for the closest available frame sizes.
 Actual frame rates can vary with the hardware and lighting.
 
-Without point focus, the scanner omits focus feedback. Without a torch,
-requesting `flashEnabled: true` has no effect. Set
-`MLKitUtils.throwOnUnsupportedCameraFeatures = true` to report unsupported
-requests through `onError` while keeping recognition active. The flag defaults
-to `false` and applies to subsequent commands across all scanners.
+When `supportsPointFocus` is false, the scanner disables focus gestures and
+animations. Taps and long presses do not trigger `onError`.
 
-`onChangeFlashState` reports actual torch changes on iOS. Keep observed torch state
-separate from `flashEnabled` when the UI needs to distinguish desired and actual
-state. A black cover hides missing, starting or stopped camera output until the
+Show the flash control only when the active camera or lens has `hasTorch: true`.
+Requesting `flashEnabled: true` on a camera without a torch returns
+`FlashUnsupported` with `actual == false` in `onSettingsResult`. Recognition continues.
+
+A black cover hides missing, starting or stopped camera output until the
 native stream is live. A live shared texture appears immediately during capture
 handoff, without waiting for settings or recognition; zoom changes may be visible.
 
 ### Recognition area and focus
 
-`CropRect` uses normalized coordinates relative to the visible preview:
+`CropRect` uses the same edge order as Flutter's `EdgeInsets`. Left and right
+insets are fractions of the visible preview width. Top and bottom insets are
+fractions of its height. Each inset defaults to zero.
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `scaleWidth` | `1` | Recognition width divided by preview width. |
-| `scaleHeight` | `1` | Recognition height divided by preview height. |
-| `offsetX` | `0` | Horizontal center displacement divided by half the preview width. |
-| `offsetY` | `0` | Vertical center displacement divided by half the preview height. |
+| Crop | Recognition area |
+| --- | --- |
+| `const CropRect()` or `null` | Full preview |
+| `const CropRect.all(.15)` | Centered 70% of the width and height |
+| `const CropRect.symmetric(horizontal: .1, vertical: .25)` | Centered 80% of the width and 50% of the height |
+| `const CropRect.only(bottom: .5)` | Top half |
+| `const CropRect.fromLTRB(.2, .25, 0, .25)` | Rightmost 80% of the width and middle 50% of the height |
 
-For example, `CropRect(scaleWidth: .8, scaleHeight: .5, offsetX: .2)` selects an
-area 80% as wide and 50% as tall as the preview. Its center is at 60% of the preview
-width and 50% of its height. Rectangles may extend outside the preview; recognition
-uses their intersection with the visible frame. An empty intersection produces no result.
+Each pair of opposite insets must add up to less than `1`. Negative insets
+extend the area beyond the preview. Recognition uses the visible intersection.
+An empty intersection produces no result.
 
 The three builders have defaults and reject `null`. Return `const SizedBox.shrink()`
 from any builder to hide its layer. Recognition and focus gestures stay active.
@@ -379,7 +378,7 @@ BarcodeScanner(
   camera: camera,
   scanning: true,
   onScan: (barcode) => debugPrint(barcode.rawValue),
-  cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5),
+  cropRect: const CropRect.symmetric(horizontal: .1, vertical: .25),
   maskBuilder: (area) => ScannerMask(area, color: Colors.black54),
 )
 ```
@@ -396,7 +395,7 @@ BarcodeScanner(
   camera: camera,
   scanning: true,
   onScan: (barcode) => debugPrint(barcode.rawValue),
-  cropRect: const CropRect(scaleWidth: .8, scaleHeight: .5, offsetX: .2),
+  cropRect: const CropRect.only(left: .2, top: .25, bottom: .25),
   visorBuilder: (scanning) => Center(
     child: Icon(Icons.add, color: scanning ? Colors.green : Colors.grey),
   ),
@@ -469,7 +468,7 @@ BarcodeScanner(
 
 Rebuild with an empty set to restore all formats. `BarcodeFormat.unknown` and
 `BarcodeValueType.unknown` represent unrecognized native classification codes.
-Including `BarcodeFormat.unknown` in the filter reports an `ArgumentError` through `onError`.
+Including `BarcodeFormat.unknown` in the filter returns `InvalidBarcodeFormats` in `onSettingsResult`.
 
 ### Choosing between nearby barcodes
 
@@ -524,19 +523,69 @@ Barcode nearestToCenter(List<Barcode> codes) {
 }
 ```
 
+### Applying settings
+
+Use the optional `onSettingsStart` and `onSettingsResult` callbacks to show
+progress during capture and subsequent updates. Both run outside build.
+Changes that arrive before the current batch finishes share one pair of
+callbacks. The result reflects the latest request. Focus gestures, preview
+resizes and unchanged rebuilds do not start a batch.
+
+```dart
+BarcodeScanner(
+  camera: camera,
+  zoomRatio: _zoom,
+  flashEnabled: _flash,
+  onScan: _onScan,
+  onSettingsStart: () => setState(() => _loading = true),
+  onSettingsResult: (failures) => setState(() {
+    _loading = false;
+    for (final failure in failures) {
+      switch (failure) {
+        case FlashUnsupported(:final actual) || FlashRejected(:final actual):
+          _flash = actual;
+        case ZoomOutOfRange(:final actual) || ZoomRejected(:final actual):
+          _zoom = actual;
+        default:
+          break;
+      }
+    }
+  }),
+  onError: _onError,
+)
+```
+
+An empty result means all requested changes succeeded. Each rejected or adjusted
+field has a `CameraSettingFailure<T>` with `requested`, `actual` and optional
+device diagnostics in `message`. Use `actual` to restore just that control.
+Rebuilding with the accepted values does not send the same commands again.
+
+| Result | Type of `requested` and `actual` |
+| --- | --- |
+| `FlashUnsupported`, `FlashRejected` | `bool` |
+| `ZoomOutOfRange`, `ZoomRejected` | `double` |
+| `FpsUnsupported` | `int` (target rate) |
+| `ResolutionUnsupported` | `CameraResolution` (sensor dimensions) |
+| `InvalidCropRect` | `CropRect` |
+| `InvalidScanDelay` | `int` (milliseconds) |
+| `InvalidBarcodeFormats` | `Set<BarcodeFormat>` |
+
+If ownership changes or a critical failure prevents confirmation, the pending
+batch ends with `SettingsInterrupted`. Clear the loading indicator and leave
+the controls alone. Disposed widgets receive no further callbacks. Settings
+that require a stopped camera to resume are applied when it next captures.
+
 ### Error handling
 
-`onError` is an optional `ValueChanged<Object>`. It receives errors thrown by
-`selectBarcode` as well as configuration,
-initialization, capture, control and preview-image retention failures with their
-original runtime types. These include `ArgumentError`, `RangeError`,
-`UnsupportedError` and the typed native failures below.
-Do not narrow the callback argument to `PlatformException` or stringify errors
-before storing them.
+`onError` receives critical failures such as denied permissions, failed camera
+startup, loss of a session or an operation that leaves the camera state unknown.
+Recoverable settings failures go exclusively to `onSettingsResult`.
+Errors in application callbacks such as `selectBarcode` and failures to retain
+a preview image use Flutter's error handler.
 
-Every native command failure is a `ScannerException`, which extends
-`PlatformException` so existing catches continue to work. Both platforms use
-the same codes and Dart types:
+The platform channel maps native exceptions to `ScannerException`, which
+extends `PlatformException`. The table includes low-level control exceptions.
+The widget handles recoverable control failures before they reach `onError`.
 
 | Native code | Dart exception | Meaning |
 | --- | --- | --- |
@@ -571,10 +620,8 @@ increment the counter when the user requests a retry. Flutter replaces the
 scanner and clears its saved preview. Keep the key stable or omit it for
 ordinary settings changes so the current capture can apply just the changes.
 
-An unchanged rebuild, focus gesture or preview resize does not retry failed
-settings. If the camera rejects the arguments, zoom or flash, the scanner waits
-for changed settings or a new key, even after the app resumes. Correct
-unsupported values before retrying. A transient failure can be retried on the
+To retry a rejected control, restore its accepted value and request a new
+value on a later update. A transient session failure can be retried on the
 next camera capture.
 
 ### Migration from the controller API
@@ -590,10 +637,11 @@ When upgrading from 0.6.0 to 0.7.0, replace the previous API as follows:
 | --- | --- |
 | `initialArguments: AndroidScannerParameters(...)` | Pass `zoomRatio` and `cropRect` directly. |
 | `initialArguments: IosScannerParameters(...)` | Pass `zoomRatio`, `cropRect` and `camera` directly. |
-| `ScannerParameters.cropRect` / `setCropArea(rect)` | `cropRect: rect`; `null` restores the full visible preview. |
+| `ScannerParameters.cropRect` / `setCropArea(rect)` | Pass fractional edge insets to `cropRect`. Use `null` for the full visible preview. |
 | `AndroidScannerParameters.zoom`, `IosScannerParameters.zoom` / `setZoom(value)` | `zoomRatio: ratio`; convert the zoom scale as described below. |
 | `IosScannerParameters.camera` / `setIosCamera(position: ..., type: ...)` | Pass the selected `Camera` to the required `BarcodeScanner.camera` parameter. |
 | `toggleFlash()` | Toggle your boolean state and pass `flashEnabled: enabled`. |
+| `onChangeFlashState` | Remove the callback. The scanner no longer reports observed torch state. |
 | `pauseCamera()` / `resumeCamera()` | Set `cameraPaused` to `true` / `false`. |
 | `startScan(delay)` | Set `scanning: true` and `scanDelay: delay`. |
 | `cancelScan()` | Set `scanning: false`. |
@@ -601,15 +649,26 @@ When upgrading from 0.6.0 to 0.7.0, replace the previous API as follows:
 | `onScannerInitialized(controller)` | Remove it; provide desired settings from the first build. |
 | `onCameraInitializeError` | Use `onError: (Object error) { ... }`. |
 
+To preserve an existing crop, convert its scale and center offsets to insets.
+Use zero for any omitted offset and one for any omitted scale.
+
+```dart
+final crop = CropRect.only(
+  left: (1 - scaleWidth + offsetX) / 2,
+  top: (1 - scaleHeight + offsetY) / 2,
+  right: (1 - scaleWidth - offsetX) / 2,
+  bottom: (1 - scaleHeight - offsetY) / 2,
+);
+```
+
 The public `BarcodeScannerController`, `BarcodeScannerInitializeCallback`,
 `ScannerParameters`, `AndroidScannerParameters` and `IosScannerParameters` are
 removed. The `CameraInitilizeError` typedef from `widgets/camera_preview.dart` is
 also removed. Remove imports of the deleted parameter files and use
 `package:mlkit_scanner/mlkit_scanner.dart` for the public scanner API.
 
-There is no public initialization-completion callback or command future;
-an error callback reports failures rather than readiness. Rebuild with the latest
-desired state. Updates made while an operation is pending are coalesced, so
+Use [the settings callbacks](#applying-settings) to track the initial capture
+and later updates. Updates made while an operation is pending are coalesced, so
 intermediate values may never reach the hardware. Recognition remains disabled
 until you request it with `scanning: true`.
 
@@ -716,7 +775,7 @@ This also applies after changing camera settings on a different screen.
 Turning preview off discards the frame immediately.
 
 If the scanner has not painted a frame yet, the preview stays black until one
-arrives. Image retention failures are reported through `onError`. Switching
+arrives. Image retention failures go to Flutter's error handler. Switching
 outputs and releasing resources wait for pending copies. The widget releases
 its saved image when the replacement stream is ready or the widget is disposed.
 

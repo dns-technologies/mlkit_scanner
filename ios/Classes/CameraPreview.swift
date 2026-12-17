@@ -62,10 +62,6 @@ final class CameraPreview: NSObject, CameraPreviewing {
     private var crop: CropRect?
     /// Physical video orientation applied on the session queue.
     private var orientation: AVCaptureVideoOrientation = .portrait
-    /// Torch observation installed and invalidated on main.
-    private var torchObserver: NSKeyValueObservation?
-    /// Camera whose torch changes are currently eligible for delivery on the main thread.
-    private weak var observedDevice: AVCaptureDevice?
     /// Session notification tokens removed during disposal on main.
     private var observers: [NSObjectProtocol] = []
     /// Main-thread interface-orientation notification token.
@@ -88,12 +84,29 @@ final class CameraPreview: NSObject, CameraPreviewing {
             receiver?.setHandler(newValue)
         }
     }
-    /// Delegate for preview metadata, torch changes and focus permission.
+    /// Delegate for preview metadata and focus permission.
     weak var cameraPreviewDelegate: CameraPreviewDelegate?
     /// Whether native session initialization has completed.
     private(set) var isInitialized = false
     /// Whether the selected camera currently reports its torch as active.
     var isTorchActive: Bool { sync { camera?.isTorchActive ?? false } }
+    /// Absolute zoom factor of the selected device, or nil before device selection.
+    var currentZoomRatio: Double? { sync { camera.map { Double($0.videoZoomFactor) } } }
+    /// Active video dimensions in sensor pixels, or nil before device selection.
+    var streamSize: CGSize? {
+        sync {
+            guard let format = camera?.activeFormat else { return nil }
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return CGSize(width: Int(size.width), height: Int(size.height))
+        }
+    }
+    /// Maximum configured frame rate rounded to whole FPS, or nil when timing is unavailable.
+    var targetFps: Int32? {
+        sync {
+            guard let duration = camera?.activeVideoMinFrameDuration, duration.value > 0 else { return nil }
+            return Int32(exactly: (Double(duration.timescale) / Double(duration.value)).rounded())
+        }
+    }
 
     init(output: CameraPreviewOutput) {
         self.output = output
@@ -147,7 +160,6 @@ final class CameraPreview: NSObject, CameraPreviewing {
                     }
                     self.observeSession(session)
                     self.isInitialized = true
-                    self.observeTorch(camera)
                     completion(nil)
                 }
             } catch { DispatchQueue.main.async { completion(error) } }
@@ -156,10 +168,10 @@ final class CameraPreview: NSObject, CameraPreviewing {
 
     /// Selects the capture device while preserving the session on failure.
     private func setCamera(_ data: CameraData) throws {
-        let device = try sync {
+        try sync {
             guard let session = session, !closed else { throw MlKitPluginError.cameraIsNotInitialized }
             let device = try CameraUtil.resolve(data)
-            if camera?.uniqueID == device.uniqueID { return device }
+            if camera?.uniqueID == device.uniqueID { return }
             let input = try AVCaptureDeviceInput(device: device)
             let previous = session.inputs
             session.beginConfiguration()
@@ -171,9 +183,7 @@ final class CameraPreview: NSObject, CameraPreviewing {
             }
             session.addInput(input)
             camera = device
-            return device
         }
-        DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.observeTorch(device) } }
     }
 
     /// Starts frame delivery for the current stream and discards pending frames from the previous receiver.
@@ -237,8 +247,9 @@ final class CameraPreview: NSObject, CameraPreviewing {
         if let request = pendingRequest { finish(request, error: MlKitPluginError.cameraSessionDisposed) }
     }
 
-    /// Applies capture settings and viewport geometry before starting the stream.
-    func prepare(_ settings: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void) {
+    /// Prepares the stream and records rejected zoom and torch changes in `report`.
+    /// The completion runs on the main thread once preparation ends.
+    func prepare(_ settings: ScannerConfiguration, geometry: CGSize, report: CameraSettingsReport = CameraSettingsReport(), completion: @escaping (Error?) -> Void) {
         let request = beginRequest(completion)
         queue.async { [weak self] in
             guard let self = self, request.active, !self.closed else { return }
@@ -251,8 +262,8 @@ final class CameraPreview: NSObject, CameraPreviewing {
                 self.updateGeometry(geometry)
                 self.setCropArea(settings.cropRect)
                 self.resetFocus()
-                try self.setZoomRatio(settings.zoomRatio)
-                try self.setFlash(settings.torchEnabled)
+                try report.zoom(settings.zoomRatio, camera: self)
+                try report.torch(settings.torchEnabled, camera: self)
             } catch { failure = error }
             DispatchQueue.main.async {
                 guard request.active, !self.closed else { return }
@@ -435,18 +446,6 @@ final class CameraPreview: NSObject, CameraPreviewing {
         }
     }
 
-    /// Observes torch changes on the selected device, replacing any previous observation.
-    private func observeTorch(_ device: AVCaptureDevice) {
-        torchObserver?.invalidate()
-        observedDevice = device
-        torchObserver = device.observe(\.isTorchActive, options: .new) { [weak self] device, _ in
-            DispatchQueue.main.async {
-                guard let self = self, !self.closed, self.observedDevice === device else { return }
-                self.cameraPreviewDelegate?.onTorchChanged(self, enabled: device.isTorchActive)
-            }
-        }
-    }
-
     /// Pauses preview delivery when the native session fails or is interrupted.
     private func observeSession(_ session: AVCaptureSession) {
         for name in [NSNotification.Name.AVCaptureSessionRuntimeError, .AVCaptureSessionWasInterrupted] {
@@ -467,8 +466,6 @@ final class CameraPreview: NSObject, CameraPreviewing {
         closed = true
         receiver?.close()
         cancelPendingStart()
-        torchObserver?.invalidate()
-        torchObserver = nil
         if let observer = orientationObserver { NotificationCenter.default.removeObserver(observer) }
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()

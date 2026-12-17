@@ -35,33 +35,44 @@ internal class CaptureLease(val consumer: ScannerConsumer, val id: String) {
     var configured = false
         private set
 
-    /** Applies a control immediately and reports cancellation even if the device finishes late. */
-    fun launchControl(reply: Result, action: suspend () -> Unit) {
+    /**
+     * Starts [action] immediately and reports cancellation even if the device finishes late.
+     * On success, [reply] receives the collected rejections or true for an exact match.
+     */
+    fun launchControl(reply: Result, action: suspend (MutableList<SettingRejection<*>>) -> Unit) {
+        val rejections = mutableListOf<SettingRejection<*>>()
         val work = scope.async(start = CoroutineStart.UNDISPATCHED) {
             ensureActive()
-            action()
+            action(rejections)
         }
-        work.invokeOnCompletion { error -> reply.complete(true, error) }
+        work.invokeOnCompletion { error -> reply.complete(rejections, true, error) }
     }
 
     /** Completes a call once, translating capture cancellation into the channel disposal error. */
-    private fun Result.complete(value: Any?, error: Throwable?) {
+    private fun Result.complete(rejections: List<SettingRejection<*>>, successValue: Any?, error: Throwable?) {
         when (error) {
-            null -> success(value)
+            null -> {
+                val changes = buildMap<String, Any> { rejections.forEach { it.writeTo(this) } }
+                success(changes.ifEmpty { successValue })
+            }
             is CancellationException -> fail(PluginError.CameraSessionDisposed)
             else -> fail(error)
         }
     }
 
-    /** Starts camera setup and cancels the previous attempt. Each request receives one reply, even if cancelled before startup. */
-    fun launchCapture(reply: Result, action: suspend CoroutineScope.() -> Unit) {
-        val next = scope.async(start = CoroutineStart.LAZY, block = action)
+    /**
+     * Starts camera setup and cancels the previous attempt. Each request receives one reply,
+     * even if cancelled before startup. A successful reply carries rejections or null for an exact match.
+     */
+    fun launchCapture(reply: Result, action: suspend (MutableList<SettingRejection<*>>) -> Unit) {
+        val rejections = mutableListOf<SettingRejection<*>>()
+        val next = scope.async(start = CoroutineStart.LAZY) { action(rejections) }
         val previous = captureWork
         captureWork = next
         configured = false
         next.invokeOnCompletion { error ->
             if (captureWork === next) captureWork = null
-            reply.complete(null, error)
+            reply.complete(rejections, null, error)
         }
         // Cancelling the previous request may synchronously start another capture.
         previous?.cancel()

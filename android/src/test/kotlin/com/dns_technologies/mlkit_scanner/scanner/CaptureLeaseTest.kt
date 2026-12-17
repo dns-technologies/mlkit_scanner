@@ -18,6 +18,26 @@ import org.robolectric.annotation.Config
 internal class CaptureLeaseTest {
     private val viewport = Size(320, 480)
 
+    @Test fun `capture replies with the adjusted resolution and the retained rate after a rejection`() {
+        val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
+        val reply = TexturePluginFixture.Reply()
+        val failure = PluginError.CameraError("Frame rate rejected")
+
+        lease.launchCapture(reply) { rejections ->
+            rejections.add(SettingRejection("resolution", Size(640, 480)))
+            rejections.add(SettingRejection("fps", 24, failure))
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(mapOf(
+            "resolution" to mapOf("width" to 640, "height" to 480),
+            "fps" to 24,
+            "fpsMessage" to failure.channelMessage,
+        ), reply.value)
+        assertEquals(1, reply.replies)
+        lease.close()
+    }
+
     @Test fun `closing capture cancels pending operation and completes reply exactly once`() {
         val lease = CaptureLease(ScannerConsumer(1, viewport), "capture")
         val result = TexturePluginFixture.Reply()

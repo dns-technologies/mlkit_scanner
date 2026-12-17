@@ -15,6 +15,7 @@ import android.util.Size
 import com.dns_technologies.mlkit_scanner.permissions.PermissionGateway
 import com.dns_technologies.mlkit_scanner.scanner.CaptureLease
 import com.dns_technologies.mlkit_scanner.scanner.Scanner
+import com.dns_technologies.mlkit_scanner.scanner.SettingRejection
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewDescription
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.CameraPreviewState
 import com.dns_technologies.mlkit_scanner.scanner.components.camera.Rect
@@ -328,6 +329,25 @@ internal class MlkitScannerPluginTest {
         }
 
         @Test
+        fun `UpdateCameraSettings combines the nearest rate and two control rejections in one reply`() = runBlocking<Unit> {
+            val scanner = controls.scanner
+            doReturn(SettingRejection("fps", 24)).`when`(scanner).setFrameRate(25)
+            doReturn(SettingRejection("zoomRatio", 1.5F, PluginError.DeviceHasNotZoom)).`when`(scanner).setZoomRatio(2F)
+            doReturn(SettingRejection("torchEnabled", false, PluginError.DeviceHasNotFlash)).`when`(scanner).setTorch(true)
+            val reply = mock(MethodChannel.Result::class.java)
+
+            executeControl(MethodCall("updateCameraSettings", mapOf("fps" to 25, "zoomRatio" to 2.0, "torchEnabled" to true)), reply)
+
+            verify(reply).success(mapOf(
+                "fps" to 24,
+                "zoomRatio" to 1.5, "zoomRatioMessage" to PluginError.DeviceHasNotZoom.channelMessage,
+                "torchEnabled" to false, "torchEnabledMessage" to PluginError.DeviceHasNotFlash.channelMessage,
+                "flashUnsupported" to true,
+            ))
+            verifyNoMoreInteractions(reply)
+        }
+
+        @Test
         fun `UpdateCameraSettings omitted fields are untouched and false torch is applied`() = runBlocking<Unit> {
             val scanner = controls.scanner
             val reply = mock(MethodChannel.Result::class.java)
@@ -366,10 +386,10 @@ internal class MlkitScannerPluginTest {
         @Test
         fun `UpdateCameraSettings reply waits for the last asynchronous control`() = runBlocking<Unit> {
             val scanner = controls.scanner
-            lateinit var torch: Continuation<Unit>
+            lateinit var torch: Continuation<SettingRejection<Boolean>?>
             doAnswer {
                 @Suppress("UNCHECKED_CAST")
-                torch = it.rawArguments.last() as Continuation<Unit>
+                torch = it.rawArguments.last() as Continuation<SettingRejection<Boolean>?>
                 COROUTINE_SUSPENDED
             }.`when`(scanner).setTorch(true)
             val reply = mock(MethodChannel.Result::class.java)
@@ -377,7 +397,7 @@ internal class MlkitScannerPluginTest {
             verify(scanner).setZoomRatio(2.0F)
             verify(scanner).setTorch(true)
             verifyNoInteractions(reply)
-            torch.resume(Unit)
+            torch.resume(null)
             verify(reply).success(true)
             verifyNoMoreInteractions(reply)
         }
@@ -385,17 +405,17 @@ internal class MlkitScannerPluginTest {
         @Test
         fun `UpdateCameraSettings lease revoked during zoom prevents torch from reaching a replacement owner`() = runBlocking<Unit> {
             val scanner = controls.scanner
-            lateinit var zoom: Continuation<Unit>
+            lateinit var zoom: Continuation<SettingRejection<Float>?>
             doAnswer {
                 @Suppress("UNCHECKED_CAST")
-                zoom = it.rawArguments.last() as Continuation<Unit>
+                zoom = it.rawArguments.last() as Continuation<SettingRejection<Float>?>
                 COROUTINE_SUSPENDED
             }.`when`(scanner).setZoomRatio(2.0F)
             val reply = mock(MethodChannel.Result::class.java)
             executeControl(MethodCall("updateCameraSettings", mapOf("zoomRatio" to 2.0, "torchEnabled" to true)), reply)
             verifyNoInteractions(reply)
             controls.open(2)
-            zoom.resume(Unit)
+            zoom.resume(null)
             verify(scanner, never()).setTorch(true)
             verifyError(reply, PluginError.CameraSessionDisposed)
             verifyNoMoreInteractions(reply)

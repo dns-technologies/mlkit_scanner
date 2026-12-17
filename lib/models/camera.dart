@@ -1,8 +1,7 @@
 import 'package:flutter/foundation.dart';
-
-import 'camera_position.dart';
-import 'camera_resolution.dart';
-import 'camera_type.dart';
+import 'package:mlkit_scanner/models/camera_position.dart';
+import 'package:mlkit_scanner/models/camera_resolution.dart';
+import 'package:mlkit_scanner/models/camera_type.dart';
 
 /// Inclusive frame rate limits in FPS. Android exposure ranges have no associated resolution.
 /// On iOS each range describes a frame size and its limits are rounded to whole FPS.

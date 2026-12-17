@@ -1,14 +1,15 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:ui';
 
-import '../exceptions/scanner_exception.dart';
-import '../models/barcode.dart';
-import '../models/camera.dart';
-import '../utils/mlkit_utils.dart';
-import 'ml_kit_channel.dart';
-import 'scanner_configuration.dart';
-import 'scanner_consumer.dart';
-import 'scanner_resources.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
+import 'package:mlkit_scanner/models/barcode.dart';
+import 'package:mlkit_scanner/models/camera.dart';
+import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
+import 'package:mlkit_scanner/platform/scanner_configuration.dart';
+import 'package:mlkit_scanner/platform/scanner_consumer.dart';
+import 'package:mlkit_scanner/platform/scanner_resources.dart';
 
 /// Exclusive camera session that applies the latest requested settings and filters events by ownership.
 class ScannerCaptureSession {
@@ -76,11 +77,6 @@ class ScannerCaptureSession {
     }
   }
 
-  /// Delivers torch changes for this capture even while recognition is paused.
-  void deliverTorch(ScannerEvent<bool> event) {
-    if (owns(event)) consumer.addTorchState(event.value);
-  }
-
   /// Whether the event belongs to this active capture and its view.
   bool owns(ScannerEvent event) => active && event.viewId == consumer.id && _captureId != null && event.captureId == _captureId;
 
@@ -89,6 +85,7 @@ class ScannerCaptureSession {
 
   /// Applies initial settings once the camera is available to this session.
   Future<void> _start(Future<void> preparation) async {
+    consumer.startSettings();
     await preparation;
     if (active) await _drain();
   }
@@ -135,21 +132,18 @@ class ScannerCaptureSession {
     _stoppedId = null;
     final id = _captureId ??= MlKitChannel.newId();
     final subscription = _subscriptionId = desired.recognitionEnabled ? MlKitChannel.newId() : null;
-    await channel.capture(viewId: consumer.id, captureId: id, configuration: desired, geometry: geometry, subscriptionId: subscription);
+    final changes = await channel.capture(
+      viewId: consumer.id,
+      captureId: id,
+      configuration: desired,
+      geometry: geometry,
+      subscriptionId: subscription,
+    );
     if (!active) return;
-    final flashRequested = desired.torchEnabled && (_activeCamera != selected || _appliedCamera?.torchEnabled != true);
     consumer.setActiveCamera(selected);
-    _appliedCamera = desired;
+    _appliedCamera = consumer.confirmSettings(desired, changes);
     _appliedGeometry = geometry;
     _scanDelay = subscription == null ? null : desired.scanDelay;
-    if (flashRequested && !selected.hasTorch) await _reportUnsupportedTorch();
-  }
-
-  /// Reports an unsupported request without interrupting capture or recognition.
-  Future<void> _reportUnsupportedTorch() async {
-    if (active && MLKitUtils.throwOnUnsupportedCameraFeatures && consumer.configuration.torchEnabled) {
-      await consumer.reportError(FlashUnavailableException(message: 'Torch is unavailable'), StackTrace.current);
-    }
   }
 
   /// Applies pending changes until the active capture matches the requested settings.
@@ -163,6 +157,7 @@ class ScannerCaptureSession {
         } catch (error, stack) {
           if (!active) return;
           if (!_started) rethrow;
+          consumer.finishSettings(interrupted: true);
           await consumer.reportError(error, stack);
         }
         if (!_reconcileRequested) break;
@@ -170,6 +165,7 @@ class ScannerCaptureSession {
     } finally {
       _draining = null;
     }
+    if (active) consumer.finishSettings();
     // Publish readiness before yielding so no update can fall between startup and normal operation.
     if (active) consumer.setCaptureState(_captureId == null ? ScannerCaptureState.idle : ScannerCaptureState.ready);
   }
@@ -240,6 +236,20 @@ class ScannerCaptureSession {
       } catch (error, stack) {
         if (!active) return false;
         if (_subscriptionId != previousSubscription) _subscriptionId = null;
+        // A platform can reject a single unsupported control before returning
+        // a batch reply. Continue with the remaining settings, at most once per field.
+        if (error is FlashUnavailableException && desired.torchEnabled) {
+          consumer.confirmSettings(desired, const {'torchEnabled': false, 'flashUnsupported': true});
+          return true;
+        }
+        if (error is ZoomUnavailableException) {
+          final camera = desired.camera;
+          final fallback = applied?.camera == camera ? applied!.zoomRatio : 1.0.clamp(camera.minZoomRatio, camera.maxZoomRatio);
+          if (desired.zoomRatio != fallback || consumer.configuration.zoomRatio != desired.zoomRatio) {
+            consumer.confirmSettings(desired, {'zoomRatio': fallback, 'zoomRatioMessage': error.message});
+            return true;
+          }
+        }
         _appliedCamera = null;
         consumer.rejectConfiguration(desired, error);
         if (_started || consumer.configuration.hasSameSettings(desired)) rethrow;
@@ -254,9 +264,15 @@ class ScannerCaptureSession {
     if (locked == null || !active) return false;
     _pendingFocusLocked = null;
     if (_activeCamera?.supportsPointFocus == true) {
-      await channel.focus(_captureId!, locked);
-    } else if (MLKitUtils.throwOnUnsupportedCameraFeatures) {
-      await consumer.reportError(FocusUnavailableException(message: 'Point focus is unavailable'), StackTrace.current);
+      try {
+        await channel.focus(_captureId!, locked);
+      } on FocusUnavailableException {
+        // Focus is a best-effort gesture and has no retained widget setting.
+      } on CameraException catch (error, stack) {
+        if (kDebugMode) {
+          developer.log('Scanner focus failed', name: 'mlkit_scanner', error: error, stackTrace: stack);
+        }
+      }
     }
     return true;
   }
@@ -266,16 +282,12 @@ class ScannerCaptureSession {
     final id = _captureId!;
     if (!applied.hasSameCameraSettings(desired)) {
       final torchChanged = applied.torchEnabled != desired.torchEnabled;
-      final hasTorch = desired.camera.hasTorch;
       final fps = applied.fps != desired.fps ? desired.fps : null;
       final zoom = applied.zoomRatio != desired.zoomRatio ? desired.zoomRatio : null;
       final crop = !applied.hasSameCrop(desired) ? desired.effectiveCropRect : null;
-      final torch = torchChanged && hasTorch ? desired.torchEnabled : null;
-      if (fps != null || zoom != null || crop != null || torch != null) {
-        await channel.updateCameraSettings(captureId: id, fps: fps, zoomRatio: zoom, torchEnabled: torch, cropRect: crop);
-      }
-      _appliedCamera = desired;
-      if (torchChanged && !hasTorch && desired.torchEnabled) await _reportUnsupportedTorch();
+      final torch = torchChanged ? desired.torchEnabled : null;
+      final changes = await channel.updateCameraSettings(captureId: id, fps: fps, zoomRatio: zoom, torchEnabled: torch, cropRect: crop);
+      if (active) _appliedCamera = consumer.confirmSettings(desired, changes);
     } else if (desired.recognitionEnabled && _subscriptionId == null) {
       final subscription = _subscriptionId = MlKitChannel.newId();
       await channel.startScan(desired.scanDelay, captureId: id, subscriptionId: subscription);

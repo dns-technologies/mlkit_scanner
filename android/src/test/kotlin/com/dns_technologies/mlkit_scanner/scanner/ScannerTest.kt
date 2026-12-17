@@ -1001,6 +1001,60 @@ internal class ScannerTest {
         }
 
         @Test
+        fun `a failed focus reset on a live camera does not block the torch`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                doAnswer { throw PluginError.CameraError("Focus reset failed") }.`when`(f.camera).resetFocus()
+                f.scanner.capture(testConfiguration.copy(torchEnabled = true))
+                verify(f.camera).resetFocus()
+                verify(f.camera).setTorch(true)
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `capture reports the nearest frame rate and restores it after reopening`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                doReturn(24).`when`(f.camera).targetFps
+
+                val changes = f.scanner.capture(testConfiguration)
+
+                assertEquals(listOf(SettingRejection("fps", 24)), changes)
+                f.availability(CameraAvailability.Closed())
+                clearInvocations(f.camera)
+                f.open()
+                verify(f.camera).setFrameRate(24)
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `capture collects zoom and torch failures and retains recognition`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                doReturn(1.5F).`when`(f.camera).zoomRatio
+                f.zoom += CompletableDeferred<Unit>().apply { completeExceptionally(PluginError.InvalidArguments) }
+                doAnswer { throw PluginError.DeviceHasNotFlash }.`when`(f.camera).setTorch(true)
+                val changes = f.scanner.capture(testConfiguration.copy(zoomRatio = 3F, torchEnabled = true))
+                assertEquals(listOf(
+                    SettingRejection("zoomRatio", 1.5F, PluginError.InvalidArguments),
+                    SettingRejection("torchEnabled", false, PluginError.DeviceHasNotFlash),
+                ), changes)
+                f.availability(CameraAvailability.Closed())
+                clearInvocations(f.camera)
+                f.open()
+                verify(f.camera).setZoomRatio(1.5F)
+                verify(f.camera).setTorch(false)
+                f.scanner.startScan(0)
+                f.emitFrame()
+                f.drain()
+                assertEquals(listOf(42 to BARCODES), f.results)
+            } finally { f.close() }
+        }
+
+        @Test
         fun `reopening restores the latest controls before resuming analysis`() = runBlocking<Unit> {
             val f = Fixture()
             try {
@@ -1028,6 +1082,43 @@ internal class ScannerTest {
                 f.emitFrame()
                 f.drain()
                 assertEquals(listOf(42 to BARCODES), f.results)
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `a rejected rate change keeps the nearest confirmed target when the device stops reporting it`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                doReturn(24).`when`(f.camera).targetFps
+                assertEquals(SettingRejection("fps", 24), f.scanner.setFrameRate(25))
+                doReturn(null).`when`(f.camera).targetFps
+                doAnswer { throw PluginError.InvalidArguments }.`when`(f.camera).setFrameRate(60)
+
+                val rejection = f.scanner.setFrameRate(60)
+
+                assertEquals(SettingRejection("fps", 24, PluginError.InvalidArguments), rejection)
+                f.availability(CameraAvailability.Closed())
+                f.open()
+                verify(f.camera).setFrameRate(24)
+            } finally { f.close() }
+        }
+
+        @Test
+        fun `restoring the actual zoom after a rejected change does not send another command`() = runBlocking<Unit> {
+            val f = Fixture()
+            try {
+                f.activate()
+                doReturn(1.5F).`when`(f.camera).zoomRatio
+                f.zoom += CompletableDeferred<Unit>().apply { completeExceptionally(PluginError.InvalidArguments) }
+
+                val rejection = f.scanner.setZoomRatio(3F)
+
+                assertEquals(SettingRejection("zoomRatio", 1.5F, PluginError.InvalidArguments), rejection)
+                assertNull(f.scanner.setZoomRatio(1.5F))
+                verify(f.camera, never()).setZoomRatio(1.5F)
+                assertNull(f.scanner.setTorch(true))
+                assertTrue(f.cameraTorch)
             } finally { f.close() }
         }
 
@@ -1081,6 +1172,7 @@ internal class ScannerTest {
                 f.activate()
                 f.scanner.startScan(0)
                 f.availability(CameraAvailability.Closed())
+                doReturn(1.5F).`when`(f.camera).zoomRatio
                 f.zoom += CompletableDeferred<Unit>().apply { completeExceptionally(IllegalStateException("zoom")) }
 
                 f.open()

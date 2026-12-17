@@ -7,45 +7,18 @@ import 'package:mlkit_scanner/models/crop_rect.dart';
 /// Immutable desired camera and recognition settings.
 class ScannerConfiguration {
   const ScannerConfiguration({
-    this.cameraPaused = defaultCameraPaused,
-    this.zoomRatio = defaultZoomRatio,
-    this.torchEnabled = defaultTorchEnabled,
-    this.cropRect,
-    this.scanEnabled = defaultScanEnabled,
-    this.barcodeFormats = defaultBarcodeFormats,
-    this.scanDelay = defaultScanDelay,
+    required this.cameraPaused,
+    required this.zoomRatio,
+    required this.torchEnabled,
+    required this.cropRect,
+    required this.scanEnabled,
+    required this.barcodeFormats,
+    required this.scanDelay,
     required this.camera,
-    this.fps = defaultFps,
-    this.resolution = defaultResolution,
-    this.previewEnabled = defaultPreviewEnabled,
+    required this.fps,
+    required this.resolution,
+    required this.previewEnabled,
   });
-
-  /// Whether the scanner starts paused.
-  static const defaultCameraPaused = false;
-
-  /// Initial zoom ratio.
-  static const defaultZoomRatio = 1.0;
-
-  /// Whether the torch starts enabled.
-  static const defaultTorchEnabled = false;
-
-  /// Whether recognition starts with the camera.
-  static const defaultScanEnabled = false;
-
-  /// Initial format selection. An empty set accepts all formats.
-  static const defaultBarcodeFormats = <BarcodeFormat>{};
-
-  /// Initial cooldown in milliseconds after a successful scan.
-  static const defaultScanDelay = 0;
-
-  /// Target frame rate in frames per second.
-  static const defaultFps = 30;
-
-  /// Target frame dimensions.
-  static const defaultResolution = CameraResolution.hd;
-
-  /// Whether the camera starts with a live preview.
-  static const defaultPreviewEnabled = true;
 
   /// Whether preview and recognition should be paused.
   final bool cameraPaused;
@@ -89,27 +62,6 @@ class ScannerConfiguration {
   /// Recognition and focus area, defaulting to the entire visible preview.
   CropRect get effectiveCropRect => cropRect ?? const CropRect();
 
-  /// Checks value ranges and platform support. Throws for invalid values or unsupported camera selection.
-  void validate(TargetPlatform platform) {
-    RangeError.checkValueInInterval(scanDelay, 0, 0x7fffffff, 'scanDelay');
-    RangeError.checkValueInInterval(fps, 1, 0x7fffffff, 'fps');
-    RangeError.checkValueInInterval(resolution.width, 1, 0x7fffffff, 'resolution.width');
-    RangeError.checkValueInInterval(resolution.height, 1, 0x7fffffff, 'resolution.height');
-    if (barcodeFormats.contains(BarcodeFormat.unknown)) {
-      throw ArgumentError.value(barcodeFormats, 'barcodeFormats', 'Unknown is a result-only format');
-    }
-    if (!zoomRatio.isFinite || zoomRatio <= 0) {
-      throw ArgumentError.value(zoomRatio, 'zoomRatio');
-    }
-    final crop = cropRect;
-    if (crop != null && !crop.isValid) {
-      throw ArgumentError.value(crop, 'cropRect');
-    }
-    if (platform != TargetPlatform.iOS && platform != TargetPlatform.android) {
-      throw UnsupportedError('Camera selection is not supported on this platform');
-    }
-  }
-
   /// Compares retained values, treating an omitted crop as the full preview.
   bool hasSameSettings(ScannerConfiguration other) =>
       cameraPaused == other.cameraPaused &&
@@ -137,10 +89,10 @@ class ScannerConfiguration {
   bool hasSameCrop(ScannerConfiguration other) {
     final crop = effectiveCropRect;
     final otherCrop = other.effectiveCropRect;
-    return _sameNumber(crop.scaleWidth, otherCrop.scaleWidth) &&
-        _sameNumber(crop.scaleHeight, otherCrop.scaleHeight) &&
-        _sameNumber(crop.offsetX, otherCrop.offsetX) &&
-        _sameNumber(crop.offsetY, otherCrop.offsetY);
+    return _sameNumber(crop.left, otherCrop.left) &&
+        _sameNumber(crop.top, otherCrop.top) &&
+        _sameNumber(crop.right, otherCrop.right) &&
+        _sameNumber(crop.bottom, otherCrop.bottom);
   }
 
   /// Compares numeric settings, treating repeated NaN inputs as the same invalid value.
@@ -148,6 +100,7 @@ class ScannerConfiguration {
 
   /// Copies settings, retaining existing values for omitted or null arguments.
   ScannerConfiguration copyWith({
+    Camera? camera,
     bool? cameraPaused,
     double? zoomRatio,
     bool? torchEnabled,
@@ -166,7 +119,7 @@ class ScannerConfiguration {
     scanEnabled: scanEnabled ?? this.scanEnabled,
     barcodeFormats: barcodeFormats ?? this.barcodeFormats,
     scanDelay: scanDelay ?? this.scanDelay,
-    camera: camera,
+    camera: camera ?? this.camera,
     fps: fps ?? this.fps,
     resolution: resolution ?? this.resolution,
     previewEnabled: previewEnabled ?? this.previewEnabled,

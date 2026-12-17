@@ -4,13 +4,12 @@ import 'dart:math';
 
 import 'package:async/async.dart' show AsyncCache;
 import 'package:flutter/services.dart';
+import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
+import 'package:mlkit_scanner/models/barcode.dart';
+import 'package:mlkit_scanner/models/camera.dart';
+import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
-
-import '../exceptions/scanner_exception.dart';
-import '../models/barcode.dart';
-import '../models/camera.dart';
-import '../models/crop_rect.dart';
-import 'scanner_preview.dart';
+import 'package:mlkit_scanner/platform/scanner_preview.dart';
 
 /// Native event with the identity of the originating capture.
 typedef ScannerEvent<T> =
@@ -55,9 +54,6 @@ final class MlKitChannel {
           return List<Barcode>.unmodifiable((value as List).map((item) => Barcode.fromJson(Map<String, dynamic>.from(item as Map))));
         });
         if (event != null && event.value.isNotEmpty) _scanResultStreamController.add(event);
-      } else if (call.method == 'changeTorchStateMethod') {
-        final event = _decodeClientEvent(call.arguments, 'value', (value) => value as bool);
-        if (event != null) _torchToggleStreamController.add(event);
       } else if (call.method == 'onCaptureError') {
         final event = _decodeClientEvent(call.arguments, 'error', (value) {
           final error = value as Map;
@@ -86,9 +82,6 @@ final class MlKitChannel {
   /// Broadcast source for barcodes tagged with capture and subscription IDs.
   final _scanResultStreamController = StreamController<ScannerEvent<List<Barcode>>>.broadcast();
 
-  /// Broadcast source for iOS torch changes tagged with the originating capture.
-  final StreamController<ScannerEvent<bool>> _torchToggleStreamController = StreamController<ScannerEvent<bool>>.broadcast();
-
   /// Terminal failures after the native capture command has already completed.
   final _captureErrors = StreamController<ScannerEvent<ScannerException>>.broadcast();
 
@@ -109,9 +102,6 @@ final class MlKitChannel {
 
   /// One nonempty list per recognized frame, tagged with the native source view.
   Stream<ScannerEvent<List<Barcode>>> get scanResults => _scanResultStreamController.stream;
-
-  /// All iOS torch changes, tagged with the native source view.
-  Stream<ScannerEvent<bool>> get torchToggleStream => _torchToggleStreamController.stream;
 
   /// Asynchronous camera failures tagged with the originating capture.
   Stream<ScannerEvent<ScannerException>> get captureErrors => _captureErrors.stream;
@@ -174,14 +164,15 @@ final class MlKitChannel {
       _invokeVoidMethod('pauseCameraMethod', {'captureId': captureId, 'retainPreview': retainPreview});
 
   /// Acquires the camera with the requested settings and optional recognition subscription.
+  /// Returns adjusted values and rejection details, or an empty map for an exact match.
   /// Events may arrive before completion. The caller must be ready to accept the supplied IDs.
-  Future<void> capture({
+  Future<Map> capture({
     required int viewId,
     required String captureId,
     required ScannerConfiguration configuration,
     required Size geometry,
     String? subscriptionId,
-  }) => _invokeVoidMethod('capture', {
+  }) => _settings('capture', {
     'viewId': viewId,
     'captureId': captureId,
     'configuration': configuration.toCaptureArguments(),
@@ -191,15 +182,23 @@ final class MlKitChannel {
   });
 
   /// Applies a batch of camera controls without restarting the preview.
-  /// Omitted controls keep their current values. Completion covers all requested changes.
-  Future<void> updateCameraSettings({required String captureId, int? fps, double? zoomRatio, bool? torchEnabled, CropRect? cropRect}) =>
-      _invokeVoidMethod('updateCameraSettings', {
+  /// Omitted controls keep their current values. Returns adjusted values and
+  /// rejection details once all independent controls have been attempted.
+  Future<Map> updateCameraSettings({required String captureId, int? fps, double? zoomRatio, bool? torchEnabled, CropRect? cropRect}) =>
+      _settings('updateCameraSettings', {
         'captureId': captureId,
         if (fps != null) 'fps': fps,
         if (zoomRatio != null) 'zoomRatio': zoomRatio,
         if (torchEnabled != null) 'torchEnabled': torchEnabled,
         if (cropRect != null) 'cropRect': cropRect.toJson(),
       });
+
+  /// Returns only adjusted fields and diagnostics. An empty map indicates success.
+  Future<Map> _settings(String method, Map<String, Object?> arguments) async {
+    final result = await _invokeMethod<Object>(method, arguments);
+    if (result == null || result == true) return const {};
+    return result as Map;
+  }
 
   /// Sets the minimum interval in milliseconds between successful recognitions.
   Future<void> setScanDelay(int delay, {required String captureId}) =>

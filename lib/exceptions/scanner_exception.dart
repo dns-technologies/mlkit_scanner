@@ -6,21 +6,21 @@ import 'package:flutter/services.dart';
 class ScannerException extends PlatformException {
   ScannerException({required super.code, super.message, super.stacktrace});
 
-  ScannerException._fromPlatformException(PlatformException exception)
-    : this(code: exception.code, message: exception.message, stacktrace: _nativeStackTrace(exception));
-
-  factory ScannerException.fromPlatformException(PlatformException exception) => switch (exception.code) {
-    '1' => CameraInitializationException._(exception),
-    '2' => CameraPermissionException._(exception),
-    '3' => CameraNotInitializedException._(exception),
-    '4' => FlashUnavailableException._(exception),
-    '5' => InvalidArgumentsException._(exception),
-    '6' => ZoomUnavailableException._(exception),
-    '8' => CameraSessionDisposedException._(exception),
-    '9' => CameraException._(exception),
-    '10' => FocusUnavailableException._(exception),
-    _ => UnknownScannerException._(exception),
-  };
+  factory ScannerException.fromPlatformException(PlatformException exception) {
+    final create = switch (exception.code) {
+      '1' => CameraInitializationException.new,
+      '2' => CameraPermissionException.new,
+      '3' => CameraNotInitializedException.new,
+      '4' => FlashUnavailableException.new,
+      '5' => InvalidArgumentsException.new,
+      '6' => ZoomUnavailableException.new,
+      '8' => CameraSessionDisposedException.new,
+      '9' => CameraException.new,
+      '10' => FocusUnavailableException.new,
+      _ => UnknownScannerException.new,
+    };
+    return create(code: exception.code, message: exception.message, stacktrace: _nativeStackTrace(exception));
+  }
 
   @override
   String toString() {
@@ -37,72 +37,52 @@ class ScannerException extends PlatformException {
   }
 }
 
-/// The native camera could not be initialized (channel code `1`).
+/// The native camera could not be initialized.
 class CameraInitializationException extends ScannerException {
-  CameraInitializationException({super.message, super.stacktrace}) : super(code: '1');
-
-  CameraInitializationException._(super.exception) : super._fromPlatformException();
+  CameraInitializationException({required super.code, super.message, super.stacktrace});
 }
 
-/// Camera permission was denied (channel code `2`).
+/// Camera permission was denied.
 class CameraPermissionException extends ScannerException {
-  CameraPermissionException({super.message, super.stacktrace}) : super(code: '2');
-
-  CameraPermissionException._(super.exception) : super._fromPlatformException();
+  CameraPermissionException({required super.code, super.message, super.stacktrace});
 }
 
-/// An operation requires a camera that is not initialized (channel code `3`).
+/// An operation requires a camera that is not initialized.
 class CameraNotInitializedException extends ScannerException {
-  CameraNotInitializedException({super.message, super.stacktrace}) : super(code: '3');
-
-  CameraNotInitializedException._(super.exception) : super._fromPlatformException();
+  CameraNotInitializedException({required super.code, super.message, super.stacktrace});
 }
 
-/// The active camera has no usable flash (channel code `4`).
+/// The active camera has no usable flash.
 class FlashUnavailableException extends ScannerException {
-  FlashUnavailableException({super.message, super.stacktrace}) : super(code: '4');
-
-  FlashUnavailableException._(super.exception) : super._fromPlatformException();
+  FlashUnavailableException({required super.code, super.message, super.stacktrace});
 }
 
 /// The active camera does not support point focus.
 class FocusUnavailableException extends ScannerException {
-  FocusUnavailableException({super.message, super.stacktrace}) : super(code: '10');
-
-  FocusUnavailableException._(super.exception) : super._fromPlatformException();
+  FocusUnavailableException({required super.code, super.message, super.stacktrace});
 }
 
-/// Native command arguments are missing or invalid (channel code `5`).
+/// Native command arguments are missing or invalid.
 class InvalidArgumentsException extends ScannerException {
-  InvalidArgumentsException({super.message, super.stacktrace}) : super(code: '5');
-
-  InvalidArgumentsException._(super.exception) : super._fromPlatformException();
+  InvalidArgumentsException({required super.code, super.message, super.stacktrace});
 }
 
-/// The active camera does not support zoom control (channel code `6`).
+/// The active camera does not support zoom control.
 class ZoomUnavailableException extends ScannerException {
-  ZoomUnavailableException({super.message, super.stacktrace}) : super(code: '6');
-
-  ZoomUnavailableException._(super.exception) : super._fromPlatformException();
+  ZoomUnavailableException({required super.code, super.message, super.stacktrace});
 }
 
-/// An unexpected native failure (`7`) or an unrecognized channel code.
+/// An unexpected native failure or an unrecognized channel code.
 class UnknownScannerException extends ScannerException {
-  UnknownScannerException({super.code = '7', super.message, super.stacktrace});
-
-  UnknownScannerException._(super.exception) : super._fromPlatformException();
+  UnknownScannerException({required super.code, super.message, super.stacktrace});
 }
 
-/// The camera session was disposed before the operation finished (channel code `8`).
+/// The camera session was disposed before the operation finished.
 class CameraSessionDisposedException extends ScannerException {
-  CameraSessionDisposedException({super.message, super.stacktrace}) : super(code: '8');
-
-  CameraSessionDisposedException._(super.exception) : super._fromPlatformException();
+  CameraSessionDisposedException({required super.code, super.message, super.stacktrace});
 }
 
-/// A camera operation failed (channel code `9`).
+/// A camera operation failed.
 class CameraException extends ScannerException {
-  CameraException({super.message, super.stacktrace}) : super(code: '9');
-
-  CameraException._(super.exception) : super._fromPlatformException();
+  CameraException({required super.code, super.message, super.stacktrace});
 }

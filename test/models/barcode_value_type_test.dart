@@ -29,6 +29,7 @@ void main() {
 
     test('unknown platform code maps to unknown value type', () {
       expect(BarcodeValueTypeCode.fromCode(-1), BarcodeValueType.unknown);
+      expect(BarcodeValueTypeCode.fromCode(99).code, 0);
     });
   });
 }

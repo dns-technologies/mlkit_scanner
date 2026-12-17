@@ -10,6 +10,7 @@ analyzer:
 
 linter:
   rules:
+    always_use_package_imports: true
     directives_ordering: true
     sort_constructors_first: true
     sort_unnamed_constructors_first: true

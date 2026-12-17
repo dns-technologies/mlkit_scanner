@@ -1,18 +1,17 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-
-import 'ml_kit_channel.dart';
-import 'scanner_capture.dart';
-import 'scanner_consumer.dart';
-import 'scanner_preview.dart';
-import 'scanner_resources.dart';
+import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
+import 'package:mlkit_scanner/platform/scanner_capture.dart';
+import 'package:mlkit_scanner/platform/scanner_consumer.dart';
+import 'package:mlkit_scanner/platform/scanner_preview.dart';
+import 'package:mlkit_scanner/platform/scanner_resources.dart';
+import 'package:mlkit_scanner/utils/mlkit_utils.dart';
 
 /// Coordinates exclusive camera ownership and delayed shutdown between captures.
 class ScannerRuntime {
   ScannerRuntime(this._channel) : _resources = ScannerResources(_channel) {
     _events.add(_channel.scanResults.listen((event) => _session?.deliverScan(event)));
-    _events.add(_channel.torchToggleStream.listen((event) => _session?.deliverTorch(event)));
     _events.add(
       _channel.captureErrors.listen((event) {
         final session = _session;
@@ -20,9 +19,6 @@ class ScannerRuntime {
       }),
     );
   }
-
-  /// App-wide grace period used when scheduling the next idle shutdown.
-  static Duration _cameraShutdownDelay = const Duration(milliseconds: 300);
 
   /// App-wide owner of shared scanner resources.
   static ScannerRuntime _instance = ScannerRuntime(MlKitChannel());
@@ -59,17 +55,6 @@ class ScannerRuntime {
 
   /// Whether permanent shutdown has begun.
   bool get _disposed => _closing != null;
-
-  /// Delay before releasing an idle camera; existing timers keep their deadline.
-  static Duration get cameraShutdownDelay => _cameraShutdownDelay;
-
-  /// Sets the grace period for future shutdowns. Negative durations are invalid.
-  static set cameraShutdownDelay(Duration value) {
-    if (value.isNegative) {
-      throw ArgumentError.value(value, 'cameraShutdownDelay', 'Must not be negative');
-    }
-    _cameraShutdownDelay = value;
-  }
 
   /// Shared runtime for consumers that use the same camera and preview.
   static ScannerRuntime get instance => _instance;
@@ -177,7 +162,7 @@ class ScannerRuntime {
   void _scheduleIdleDisposal() {
     if (_session != null || _disposed || !_resources.allocated || _disposal != null || _idle != null) return;
     // Allow quick handoffs while bounding how long an idle camera can stay allocated.
-    _idle = Timer(cameraShutdownDelay, () {
+    _idle = Timer(MLKitUtils.cameraShutdownDelay, () {
       _idle = null;
       unawaited(_disposeResources().catchError(_reportError));
     });

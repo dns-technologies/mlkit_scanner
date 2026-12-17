@@ -1,10 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-
-import 'ml_kit_channel.dart';
-import 'scanner_consumer.dart';
-import 'scanner_preview.dart';
+import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
+import 'package:mlkit_scanner/platform/scanner_consumer.dart';
+import 'package:mlkit_scanner/platform/scanner_preview.dart';
 
 /// Owns the shared preview across captures and native texture lifetimes.
 class ScannerResources {
@@ -65,7 +64,11 @@ class ScannerResources {
     final previous = _retention;
     final pending = previous == null ? copy.future : Future.wait<void>([previous, copy.future]);
     _retention = pending;
-    copy.complete(Future<void>.sync(copyFrame).catchError(consumer.reportError));
+    copy.complete(
+      Future<void>.sync(copyFrame).catchError((Object error, StackTrace stack) {
+        FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stack, library: 'mlkit_scanner'));
+      }),
+    );
     try {
       await pending;
     } finally {

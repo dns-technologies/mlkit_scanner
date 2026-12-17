@@ -3,8 +3,7 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/camera.dart';
-
-import 'scanner_configuration.dart';
+import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 
 /// Ownership and control readiness, independent of native frame availability.
 enum ScannerCaptureState {
@@ -59,6 +58,17 @@ abstract interface class ScannerConsumer {
   /// Records a failed attempt without discarding a newer correction.
   void rejectConfiguration(ScannerConfiguration attempted, Object error);
 
+  /// Opens a settings batch, coalescing changes while a previous command is pending.
+  void startSettings();
+
+  /// Returns the accepted settings for [attempted] and retains any [adjustments]
+  /// that still apply to the latest request.
+  ScannerConfiguration confirmSettings(ScannerConfiguration attempted, Map adjustments);
+
+  /// Completes the open batch once. Set [interrupted] when the camera could
+  /// not confirm the batch and individual corrections cannot be reported.
+  void finishSettings({bool interrupted = false});
+
   /// Updates this consumer's ownership and control readiness.
   void setCaptureState(ScannerCaptureState state);
 
@@ -67,9 +77,6 @@ abstract interface class ScannerConsumer {
 
   /// Delivers the eligible barcodes from one frame of the active subscription.
   void addScanResult(List<Barcode> barcodes);
-
-  /// Delivers a native torch change without changing desired settings.
-  void addTorchState(bool enabled);
 
   /// Defers error delivery until the current synchronous work finishes.
   /// Completes after the callback returns or the error is discarded because the consumer was disposed.

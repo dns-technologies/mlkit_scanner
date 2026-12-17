@@ -1,7 +1,7 @@
 import 'dart:ui';
 
-import 'barcode_format.dart';
-import 'barcode_value_type.dart';
+import 'package:mlkit_scanner/models/barcode_format.dart';
+import 'package:mlkit_scanner/models/barcode_value_type.dart';
 
 /// Represents a single recognized barcode and its value.
 class Barcode {

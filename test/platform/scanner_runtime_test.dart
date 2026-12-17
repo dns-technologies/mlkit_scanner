@@ -5,7 +5,6 @@ import 'package:mlkit_scanner/exceptions/scanner_exception.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
-import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 import 'package:mlkit_scanner/utils/mlkit_utils.dart';
@@ -45,7 +44,7 @@ void main() => group('$ScannerRuntime', () {
 
     test('switching off during restart stops the replacement stream and backgrounding does not stop it twice', () async {
       final a = h.controller();
-      const idle = ScannerConfiguration(camera: testCamera, previewEnabled: false);
+      final idle = testConfiguration.copyWith(previewEnabled: false);
       await a.capture();
       a.applyConfiguration(idle);
       await RuntimeHarness.flush();
@@ -72,7 +71,7 @@ void main() => group('$ScannerRuntime', () {
       await h.runtime.capture(a);
       h.calls.clear();
 
-      await a.configure(zoomRatio: 3, torchEnabled: true, cropRect: const CropRect(scaleWidth: .5));
+      await a.configure(zoomRatio: 3, torchEnabled: true, cropRect: const CropRect.symmetric(horizontal: .25));
       await RuntimeHarness.flush();
 
       expect(h.methods, ['updateCameraSettings']);
@@ -80,10 +79,10 @@ void main() => group('$ScannerRuntime', () {
         'captureId': h.leases[a.id],
         'zoomRatio': 3.0,
         'torchEnabled': true,
-        'cropRect': const CropRect(scaleWidth: .5).toJson(),
+        'cropRect': const CropRect.symmetric(horizontal: .25).toJson(),
       });
       h.calls.clear();
-      await a.configure(zoomRatio: 3, torchEnabled: true, cropRect: const CropRect(scaleWidth: .5));
+      await a.configure(zoomRatio: 3, torchEnabled: true, cropRect: const CropRect.symmetric(horizontal: .25));
       await RuntimeHarness.flush();
       expect(h.calls, isEmpty);
 
@@ -149,9 +148,9 @@ void main() => group('$ScannerRuntime', () {
       await controller.capture();
       h.calls.clear();
 
-      controller.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 2));
+      controller.applyConfiguration(testConfiguration.copyWith(zoomRatio: 2));
       final first = controller.focus(locked: true);
-      controller.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 3, torchEnabled: true));
+      controller.applyConfiguration(testConfiguration.copyWith(zoomRatio: 3, torchEnabled: true));
       final last = controller.focus(locked: false);
       await Future.wait([first, last]);
 
@@ -166,7 +165,7 @@ void main() => group('$ScannerRuntime', () {
       await a.capture();
       h.calls.clear();
 
-      a.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 2));
+      a.applyConfiguration(testConfiguration.copyWith(zoomRatio: 2));
       final focus = a.focus(locked: true);
       await b.capture();
       await focus;
@@ -239,7 +238,7 @@ void main() => group('$ScannerRuntime', () {
       expect((activation.arguments as Map)['configuration'], containsPair('zoomRatio', 2.0));
       await a.configure(zoomRatio: 4);
       await a.configure(torchEnabled: !a.configuration.torchEnabled);
-      await a.configure(cropRect: const CropRect(scaleWidth: .5));
+      await a.configure(cropRect: const CropRect.symmetric(horizontal: .25));
       expect(h.methods, isNot(contains('updateCameraSettings')));
       ack.complete();
       await RuntimeHarness.flush();
@@ -248,7 +247,7 @@ void main() => group('$ScannerRuntime', () {
         'captureId': h.leases[a.id],
         'zoomRatio': 4.0,
         'torchEnabled': true,
-        'cropRect': const CropRect(scaleWidth: .5).toJson(),
+        'cropRect': const CropRect.symmetric(horizontal: .25).toJson(),
       });
       expect(completed, isFalse);
       expect(a.captureState.value, isNot(ScannerCaptureState.ready));
@@ -300,16 +299,16 @@ void main() => group('$ScannerRuntime', () {
       await controller.focus(locked: false);
       await controller.configure(zoomRatio: 20);
       await RuntimeHarness.flush();
-      expect(h.takeError().exception, isA<ZoomUnavailableException>());
+      expect(h.errors, isEmpty);
+      expect(controller.configuration.zoomRatio, 1);
       expect(h.methods, isNot(contains('capture')));
       expect(h.methods.where((method) => method == 'updateCameraSettings'), hasLength(1));
 
       h.handler = null;
       await controller.configure(zoomRatio: 2);
       await RuntimeHarness.flush();
-      final retry = h.calls.singleWhere((call) => call.method == 'capture');
-      expect(retry.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
-      expect(retry.arguments, containsPair('geometry', {'width': 200.0, 'height': 300.0}));
+      expect(h.calls.last.arguments, containsPair('zoomRatio', 2.0));
+      expect(h.methods, isNot(contains('capture')));
     });
 
     test('a transient control failure can recover on a new capture without changing settings', () async {
@@ -372,7 +371,8 @@ void main() => group('$ScannerRuntime', () {
       controller.setForeground(false);
       await RuntimeHarness.flush();
       expect(h.methods, ['cancelScan']);
-      expect(h.takeError().exception, isA<ZoomUnavailableException>());
+      expect(h.errors, isEmpty);
+      expect(controller.configuration.zoomRatio, 1);
     });
 
     test('a correction made during startup survives the previous native rejection', () async {
@@ -389,7 +389,7 @@ void main() => group('$ScannerRuntime', () {
       pending.completeError(PlatformException(code: '6'));
       await capture;
       expect(controller.captureState.value, ScannerCaptureState.ready);
-      expect(h.takeError().exception, isA<ZoomUnavailableException>());
+      expect(h.errors, isEmpty);
       expect(h.calls.last.arguments, containsPair('configuration', controller.configuration.toCaptureArguments()));
     });
 
@@ -425,7 +425,7 @@ void main() => group('$ScannerRuntime', () {
         configuration: testConfiguration,
         onError: (error, stack) {
           errors.add(error);
-          controller.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 3));
+          controller.applyConfiguration(testConfiguration.copyWith(zoomRatio: 3));
         },
       );
       h.controllers.add(controller);
@@ -661,17 +661,14 @@ void main() => group('$ScannerRuntime', () {
 
     test('events must match the consumer even with valid capture and subscription ids', () async {
       final scans = <Barcode>[];
-      final torch = <bool>[];
-      final a = h.controller(scanning: true, onScan: scans.add, onTorchChanged: torch.add);
+      final a = h.controller(scanning: true, onScan: scans.add);
       await a.capture();
 
       final other = h.controller();
       await h.event(other.id, 'wrong view', captureId: h.leases[a.id]);
       expect(scans, isEmpty);
-      expect(torch, isEmpty);
       await h.event(a.id, 'current');
       expect(scans.single.rawValue, 'current');
-      expect(torch, [true]);
     });
 
     test('disabling and re-enabling a busy scan never reopens its old subscription', () async {
@@ -777,11 +774,11 @@ void main() => group('$ScannerRuntime', () {
       expect(h.calls, isEmpty);
     });
 
-    test('invalid settings during frame retention prevent the incoming capture from taking ownership', () async {
+    test('an invalid zoom during frame retention falls back without blocking handoff', () async {
       final incoming = h.controller();
       final current = BarcodeScannerController(
         configuration: testConfiguration,
-        retainPreview: () async => incoming.applyConfiguration(const ScannerConfiguration(camera: testCamera, zoomRatio: 0)),
+        retainPreview: () async => incoming.applyConfiguration(testConfiguration.copyWith(zoomRatio: 0)),
       );
       h.controllers.add(current);
       current.initialize();
@@ -790,10 +787,11 @@ void main() => group('$ScannerRuntime', () {
 
       await incoming.capture();
 
-      expect(h.takeError().exception, isArgumentError);
-      expect(current.isCurrent, isTrue);
-      expect(incoming.captureState.value, ScannerCaptureState.initial);
-      expect(h.calls, isEmpty);
+      expect(h.errors, isEmpty);
+      expect(current.isCurrent, isFalse);
+      expect(incoming.captureState.value, ScannerCaptureState.ready);
+      expect(incoming.configuration.zoomRatio, 1);
+      expect(h.methods, contains('capture'));
     });
 
     test('a capture requested from frame retention supersedes the original handoff', () async {
@@ -1124,7 +1122,7 @@ void main() => group('$ScannerRuntime', () {
       await a.configure(cameraPaused: true);
       await RuntimeHarness.flush();
       h.calls.clear();
-      await a.configure(zoomRatio: 3, torchEnabled: true, cropRect: const CropRect(scaleWidth: .5), scanDelay: 200);
+      await a.configure(zoomRatio: 3, torchEnabled: true, cropRect: const CropRect.symmetric(horizontal: .25), scanDelay: 200);
       await RuntimeHarness.flush();
       expect(h.calls, isEmpty);
       await h.resumeVisible(a);
@@ -1133,7 +1131,7 @@ void main() => group('$ScannerRuntime', () {
       final settings = h.calls.last.arguments['configuration'];
       expect(settings, containsPair('zoomRatio', 3.0));
       expect(settings, containsPair('torchEnabled', true));
-      expect(settings, containsPair('cropRect', const CropRect(scaleWidth: .5).toJson()));
+      expect(settings, containsPair('cropRect', const CropRect.symmetric(horizontal: .25).toJson()));
       expect(h.calls.last.arguments, containsPair('delay', 200));
     });
 
@@ -1505,12 +1503,13 @@ void main() => group('$ScannerRuntime', () {
     testWidgets('shutdown uses the configured delay when the timer is scheduled', (tester) async {
       final original = MLKitUtils.cameraShutdownDelay;
       addTearDown(() => MLKitUtils.cameraShutdownDelay = original);
-      MLKitUtils.cameraShutdownDelay = const Duration(seconds: 1);
       final controller = BarcodeScannerController(configuration: testConfiguration);
       controller.initialize();
       final capture = runtime.capture(controller);
       await tester.pump();
       await capture;
+
+      MLKitUtils.cameraShutdownDelay = const Duration(seconds: 1);
       await runtime.unregister(controller);
 
       MLKitUtils.cameraShutdownDelay = Duration.zero;

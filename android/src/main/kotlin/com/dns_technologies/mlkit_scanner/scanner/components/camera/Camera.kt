@@ -43,6 +43,15 @@ interface Camera {
     /** Observed torch state, or null when the camera state is unknown. */
     val torchEnabled: Boolean?
 
+    /** Current absolute zoom factor, or null when the device cannot report it. */
+    val zoomRatio: Float? get() = null
+
+    /** Upper limit of the active frame rate range in frames per second, or null while unconfirmed. */
+    val targetFps: Int? get() = null
+
+    /** Analysis frame dimensions in pixels before rotation, or null when the size is unknown. */
+    val analysisSize: Size? get() = null
+
     /** Reports current preview metadata, or null when output is withdrawn. */
     var onPreviewChanged: (CameraPreviewDescription?) -> Unit
 

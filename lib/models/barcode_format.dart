@@ -45,32 +45,26 @@ enum BarcodeFormat {
 
 /// Converts between [BarcodeFormat] values and native platform codes.
 extension BarcodeFormatCode on BarcodeFormat {
-  /// Platform code for an unrecognized barcode format.
-  static const _unknownCode = 0;
-
-  /// Stable format codes, independent of enum ordering.
-  static final _formatToCode = {
-    BarcodeFormat.unknown: _unknownCode,
-    BarcodeFormat.code128: 1,
-    BarcodeFormat.code39: 2,
-    BarcodeFormat.code93: 4,
-    BarcodeFormat.codabar: 8,
-    BarcodeFormat.dataMatrix: 16,
-    BarcodeFormat.ean13: 32,
-    BarcodeFormat.ean8: 64,
-    BarcodeFormat.itf: 128,
-    BarcodeFormat.qrCode: 256,
-    BarcodeFormat.upcA: 512,
-    BarcodeFormat.upcE: 1024,
-    BarcodeFormat.pdf417: 2048,
-    BarcodeFormat.aztec: 4096,
-  };
-
   /// Barcode formats recognized in native event payloads.
-  static final _codeToFormat = {for (final entry in _formatToCode.entries) entry.value: entry.key};
+  static final _codeToFormat = {for (final format in BarcodeFormat.values) format.code: format};
 
   /// Platform code of this barcode format.
-  int get code => _formatToCode[this] ?? _unknownCode;
+  int get code => switch (this) {
+    BarcodeFormat.unknown => 0,
+    BarcodeFormat.code128 => 1,
+    BarcodeFormat.code39 => 2,
+    BarcodeFormat.code93 => 4,
+    BarcodeFormat.codabar => 8,
+    BarcodeFormat.dataMatrix => 16,
+    BarcodeFormat.ean13 => 32,
+    BarcodeFormat.ean8 => 64,
+    BarcodeFormat.itf => 128,
+    BarcodeFormat.qrCode => 256,
+    BarcodeFormat.upcA => 512,
+    BarcodeFormat.upcE => 1024,
+    BarcodeFormat.pdf417 => 2048,
+    BarcodeFormat.aztec => 4096,
+  };
 
   /// Decodes a barcode format from its platform code.
   static BarcodeFormat fromCode(int code) => _codeToFormat[code] ?? BarcodeFormat.unknown;

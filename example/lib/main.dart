@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
 
@@ -69,11 +68,11 @@ class _ScannerPageState extends State<_ScannerPage> {
   /// Torch state requested by the user.
   bool _flashEnabled = false;
 
-  /// Actual torch state on iOS, independent of the requested setting.
-  bool _actualFlashEnabled = false;
+  /// Whether the settings progress indicator should be visible.
+  bool _applyingSettings = false;
 
   /// Current recognition area; null enables recognition across the full frame.
-  CropRect? _cropRect = const CropRect(scaleHeight: .7, scaleWidth: .7);
+  CropRect? _cropRect = const CropRect.all(.15);
 
   /// Cooldown after successful barcode recognition, in milliseconds.
   int _scanDelay = 0;
@@ -129,7 +128,6 @@ class _ScannerPageState extends State<_ScannerPage> {
       _selectedCamera = camera;
       _allowLensSwitching = allowLensSwitching;
       _flashEnabled = false;
-      _actualFlashEnabled = false;
       _zoomRatio = _activeCamera?.minZoomRatio ?? 1;
       _rates = _activeCamera?.supportedFpsFor(_resolution) ?? const [];
       _error = null;
@@ -151,7 +149,36 @@ class _ScannerPageState extends State<_ScannerPage> {
   /// Records the scanner failure to display until the user retries.
   void _handleError(Object error) {
     if (!mounted) return;
-    setState(() => _error = error);
+    setState(() {
+      _applyingSettings = false;
+      _error = error;
+    });
+  }
+
+  /// Restore only the controls the camera could not apply.
+  void _settingsResult(List<CameraSettingFailure<Object?>> failures) {
+    setState(() {
+      _applyingSettings = false;
+      for (final failure in failures) {
+        switch (failure) {
+          case FlashUnsupported(:final actual) || FlashRejected(:final actual):
+            _flashEnabled = actual;
+          case ZoomOutOfRange(:final actual) || ZoomRejected(:final actual):
+            _zoomRatio = actual;
+          case ResolutionUnsupported(:final actual):
+            _resolution = actual;
+            _rates = _activeCamera?.supportedFpsFor(actual) ?? const [];
+          case FpsUnsupported(:final actual):
+            _preferredFps = actual;
+          case InvalidCropRect(:final actual):
+            _cropRect = actual;
+          case InvalidScanDelay(:final actual):
+            _scanDelay = actual;
+          case InvalidBarcodeFormats() || SettingsInterrupted():
+            break;
+        }
+      }
+    });
   }
 
   /// Refreshes the list in case the selected camera became unavailable.
@@ -218,9 +245,11 @@ class _ScannerPageState extends State<_ScannerPage> {
           scanning: _scanning,
           scanDelay: _scanDelay,
           onScan: (code) => setState(() => _barcode = code.rawValue),
+          onSettingsStart: () => setState(() => _applyingSettings = true),
+          onSettingsResult: _settingsResult,
           onError: _handleError,
-          onChangeFlashState: (enabled) => setState(() => _actualFlashEnabled = enabled),
         ),
+        if (_applyingSettings) const Positioned(left: 0, right: 0, bottom: 0, child: LinearProgressIndicator()),
         if (_activeCamera?.supportsPointFocus == true)
           const IgnorePointer(
             child: SafeArea(
@@ -340,14 +369,13 @@ class _ScannerPageState extends State<_ScannerPage> {
                   showCheckmark: false,
                   onSelected: (enabled) => setState(() => _previewEnabled = enabled),
                 ),
-                if (camera?.hasTorch == true && defaultTargetPlatform == TargetPlatform.iOS) Text('Actual torch: $_actualFlashEnabled'),
               ],
             ),
           ],
         ),
         _controlPair(
           TextButton(
-            onPressed: () => setState(() => _cropRect = _cropRect == null ? const CropRect(scaleHeight: .7, scaleWidth: .7) : null),
+            onPressed: () => setState(() => _cropRect = _cropRect == null ? const CropRect.all(.15) : null),
             child: Text(_cropRect == null ? 'Use crop' : 'Use full frame'),
           ),
           PopupMenuButton<int>(
@@ -392,7 +420,7 @@ class _ScannerPageState extends State<_ScannerPage> {
           Wrap(
             spacing: 8,
             children: [
-              for (final size in _resolutions)
+              for (final size in {..._resolutions, _resolution})
                 _PresetChip(
                   label: '${size.width}×${size.height}',
                   compact: true,

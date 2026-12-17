@@ -221,34 +221,35 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
             }
             "setZoomRatio" -> lease.launchControl(reply) {
                 val zoom = values.requireFiniteFloat("value")
-                current().setZoomRatio(zoom)
+                current().setZoomRatio(zoom)?.error?.let { throw it }
             }
             "toggleFlash" -> lease.launchControl(reply) {
                 val enabled = values.requireBoolean("value")
-                current().setTorch(enabled)
+                current().setTorch(enabled)?.error?.let { throw it }
             }
-            "updateCameraSettings" -> lease.launchControl(reply) {
-                applyCameraSettings(values, current)
+            "updateCameraSettings" -> lease.launchControl(reply) { rejections ->
+                applyCameraSettings(values, current, rejections)
             }
             else -> reply.notImplemented()
         }
     }
 
     /**
-     * Applies a batch of camera controls. Invalid arguments leave all controls unchanged.
+     * Applies independent controls and collects adjustments and rejection details in [rejections].
+     * Invalid arguments leave all controls unchanged.
      * A change of owner cancels any remaining controls.
      */
-    private suspend fun applyCameraSettings(values: Map<*, *>, current: () -> Scanner) {
+    private suspend fun applyCameraSettings(values: Map<*, *>, current: () -> Scanner, rejections: MutableList<SettingRejection<*>>) {
         val fps = if ("fps" in values) values.requireInt("fps") else null
         if (fps != null && fps <= 0) throw PluginError.InvalidArguments
         val zoom = if ("zoomRatio" in values) values.requireFiniteFloat("zoomRatio") else null
         val torch = if ("torchEnabled" in values) values.requireBoolean("torchEnabled") else null
         val crop = if ("cropRect" in values) RecognizeVisorCropRect.fromMap(values.requireMap("cropRect")) else null
 
-        if (fps != null) current().setFrameRate(fps)
+        if (fps != null) current().setFrameRate(fps)?.let(rejections::add)
         if (crop != null) current().setCropArea(crop)
-        if (zoom != null) current().setZoomRatio(zoom)
-        if (torch != null) current().setTorch(torch)
+        if (zoom != null) current().setZoomRatio(zoom)?.let(rejections::add)
+        if (torch != null) current().setTorch(torch)?.let(rejections::add)
     }
 
     /** Releases scanner resources and replies once all preview surfaces have been returned. */
@@ -293,7 +294,7 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
         lease.cancelScan()
         if (lease.configured) scanner?.pauseScan()
         (scanId as? String)?.let { lease.startScan(it, delay) }
-        lease.launchCapture(result) {
+        lease.launchCapture(result) { rejections ->
             if (!permissions.requestCameraPermission())
                 throw PluginError.AuthorizationCameraError
             ensureSelected(lease)
@@ -308,7 +309,7 @@ class MlkitScannerPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCal
                         it.attachActivity(lifecycle)
                     }
             device.select(lease.consumer)
-            device.capture(configuration)
+            device.capture(configuration)?.let(rejections::addAll)
             ensureSelected(lease)
             lease.markConfigured()
             lease.activateScan(device::startScan)

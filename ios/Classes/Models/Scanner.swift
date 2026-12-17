@@ -13,6 +13,8 @@ final class Scanner {
         private(set) var size: CGSize
         /// Immutable settings captured when ownership was requested.
         let configuration: ScannerConfiguration
+        /// Adjustments and rejections specific to this capture attempt.
+        let report = CameraSettingsReport()
         /// One-time callback receiving a startup error or nil when capture is ready.
         private var completion: ((Error?) -> Void)?
 
@@ -41,6 +43,9 @@ final class Scanner {
 
     /// Current camera owner, including a request still waiting for activation.
     private var selected: Capture?
+    /// Adjustments for the selected capture, available after successful setup.
+    /// An exact match or an absent capture yields nil.
+    var captureAdjustments: [String: Any]? { selected?.report.reply }
 
     /// Shared native camera retained across ownership handoffs.
     private var camera: CameraPreviewing?
@@ -67,9 +72,6 @@ final class Scanner {
     /// Called on the main thread with the current consumer ID and a recognized barcode.
     private let onScanResult: (Int64, [ScannerBarcode]) -> Void
 
-    /// Called on the main thread with the current consumer ID and the observed torch state.
-    private let onTorchChanged: (Int64, Bool) -> Void
-
     /// Called with new preview metadata, or nil when the current camera output is withdrawn.
     private let onPreviewChanged: (CameraPreviewDescription?) -> Void
 
@@ -86,14 +88,12 @@ final class Scanner {
     private var observers: [NSObjectProtocol] = []
 
     init(onScanResult: @escaping (Int64, [ScannerBarcode]) -> Void,
-         onTorchChanged: @escaping (Int64, Bool) -> Void,
          onPreviewChanged: @escaping (CameraPreviewDescription?) -> Void = { _ in },
          notificationCenter: NotificationCenter = .default,
          cameraFactory: @escaping () -> CameraPreviewing,
          analyzerFactory: @escaping (Int, Int, CropRect) -> BarcodeAnalyzing,
          requestPermission: @escaping (@escaping (Bool) -> Void) -> Void = Scanner.requestCameraPermission) {
         self.onScanResult = onScanResult
-        self.onTorchChanged = onTorchChanged
         self.onPreviewChanged = onPreviewChanged
         self.cameraFactory = cameraFactory
         recognition = BarcodeRecognition(factory: analyzerFactory)
@@ -176,10 +176,31 @@ final class Scanner {
 
     /// Applies autofocus and exposure modes at the recognition-area center.
     func focus(locked: Bool) throws {
-        try control {
-            try $0.focus(locked: locked)
-        }
+        guard selected != nil, !isBackgrounded, let camera = camera else { throw MlKitPluginError.cameraIsNotInitialized }
+        try camera.focus(locked: locked)
         focusNeedsReset = true
+    }
+
+    /// Applies the supplied controls and retains their accepted values for later captures.
+    /// Returns adjustments and rejection details, or nil for an exact match.
+    /// Throws if the session is unavailable or a control failure prevents confirmation.
+    func applySettings(fps: Int32?, crop: CropRect?, zoom: Double?, torch: Bool?) throws -> [String: Any]? {
+        guard var settings = appliedConfiguration else { throw MlKitPluginError.cameraIsNotInitialized }
+        let report = CameraSettingsReport()
+        try control { camera in
+            if let fps = fps {
+                settings.apply(fps: fps)
+                try report.frameRate(settings.stream, camera: camera)
+                report.recordStream(settings.stream, camera: camera)
+            }
+            if let crop = crop { try self.setCropArea(cropRect: crop) }
+            if let zoom = zoom { try report.zoom(zoom, camera: camera) }
+            if let torch = torch { try report.torch(torch, camera: camera) }
+        }
+        settings.apply(zoomRatio: zoom, torchEnabled: torch, cropRect: crop)
+        settings.acknowledge(report)
+        appliedConfiguration = settings
+        return report.reply
     }
 
     /// Applies the desired torch state to the active camera.
@@ -323,12 +344,14 @@ final class Scanner {
                 self.finish(request, error: failure)
                 return
             }
+            request.report.recordStream(request.configuration.stream, camera: camera)
             self.appliedConfiguration = request.configuration
+            self.appliedConfiguration?.acknowledge(request.report)
             self.appliedGeometry = request.size
             self.focusNeedsReset = false
             self.recognition.prepare(request.configuration.cropRect)
-            camera.resumeCamera(previewEnabled: request.configuration.stream.previewEnabled) { [weak self, weak request, weak camera] error in
-                guard let self = self, let request = request, let camera = camera, self.isCurrent(request) else { return }
+            camera.resumeCamera(previewEnabled: request.configuration.stream.previewEnabled) { [weak self, weak request] error in
+                guard let self = self, let request = request, self.isCurrent(request) else { return }
                 let failure = error.map { error -> Error in
                     if error is MlKitPluginError { return error }
                     if let cameraError = error as? CameraError {
@@ -338,7 +361,6 @@ final class Scanner {
                 }
                 if error != nil { self.appliedConfiguration = nil }
                 self.finish(request, error: failure)
-                if error == nil, self.selected === request { self.onTorchChanged(request.viewId, camera.isTorchActive) }
             }
         }
         prepare(request, camera: camera, completion: prepared)
@@ -349,18 +371,20 @@ final class Scanner {
         guard let previous = appliedConfiguration, previous.camera == request.configuration.camera,
               previous.stream.resolution == request.configuration.stream.resolution else {
             appliedConfiguration = nil
-            camera.prepare(request.configuration, geometry: request.size, completion: completion)
+            camera.prepare(request.configuration, geometry: request.size, report: request.report, completion: completion)
             return
         }
         let next = request.configuration
         let geometryChanged = appliedGeometry != request.size
         appliedConfiguration = nil
         do {
-            if previous.stream.fps != next.stream.fps { try camera.setFrameRate(next.stream) }
+            if previous.stream.fps != next.stream.fps { try request.report.frameRate(next.stream, camera: camera) }
             if geometryChanged { camera.updateGeometry(request.size) }
             if previous.cropRect != next.cropRect { camera.setCropArea(next.cropRect) }
-            if previous.zoomRatio != next.zoomRatio { try camera.setZoomRatio(next.zoomRatio) }
-            if previous.torchEnabled != next.torchEnabled || camera.isTorchActive != next.torchEnabled { try camera.setFlash(next.torchEnabled) }
+            if previous.zoomRatio != next.zoomRatio { try request.report.zoom(next.zoomRatio, camera: camera) }
+            if previous.torchEnabled != next.torchEnabled || camera.isTorchActive != next.torchEnabled {
+                try request.report.torch(next.torchEnabled, camera: camera)
+            }
             if focusNeedsReset || geometryChanged || previous.cropRect != next.cropRect { camera.resetFocus() }
             completion(nil)
         } catch { completion(error) }
@@ -472,14 +496,6 @@ extension Scanner: CameraPreviewDelegate {
     func onPreviewChanged(_ camera: CameraPreviewing, description: CameraPreviewDescription?) {
         guard self.camera === camera, !isReleased else { return }
         onPreviewChanged(description)
-    }
-
-    /// Updates the shared camera torch state and notifies its ready owner.
-    func onTorchChanged(_ camera: CameraPreviewing, enabled: Bool) {
-        guard self.camera === camera, !isReleased else { return }
-        appliedConfiguration?.apply(torchEnabled: enabled)
-        guard let consumer = selected, !consumer.isPending else { return }
-        onTorchChanged(consumer.viewId, enabled)
     }
 
     /// Whether an active owner is ready for focus control.

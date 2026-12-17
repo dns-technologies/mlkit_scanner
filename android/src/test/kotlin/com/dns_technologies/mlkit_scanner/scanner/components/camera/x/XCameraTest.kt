@@ -129,6 +129,7 @@ internal class XCameraTest {
                 ack.complete(null)
                 ShadowLooper.idleMainLooper()
                 assertTrue(result.isCompleted && !result.isCancelled)
+                assertEquals(15, f.camera.targetFps)
                 f.start(stream = testConfiguration.stream.copy(fps = 14))
                 assertEquals(1, f.groups.size)
                 assertSame(analyzer, f.analyzer())

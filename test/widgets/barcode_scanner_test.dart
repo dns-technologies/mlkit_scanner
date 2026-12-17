@@ -21,6 +21,20 @@ void main() => group('$BarcodeScanner', () {
     Widget app(Widget child) => MaterialApp(home: Scaffold(body: child));
     Widget scanner({Key? key, ValueChanged<Object>? error}) => BarcodeScanner(camera: testCamera, key: key, onScan: (_) {}, onError: error);
 
+    testWidgets('default settings start a live preview without recognition', (tester) async {
+      await tester.pumpWidget(app(scanner()));
+      await tester.pump();
+
+      final capture = h.calls.singleWhere((call) => call.method == 'capture').arguments as Map;
+      expect(capture['configuration'], testConfiguration.toCaptureArguments());
+      expect(capture['delay'], 0);
+      expect(capture['subscriptionId'], isNull);
+      expect(h.methods, isNot(contains('startScan')));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(MLKitUtils.cameraShutdownDelay);
+    });
+
     testWidgets('live FPS changes preserve the preview texture and recognition subscription', (tester) async {
       final results = <String?>[];
       Widget page(int fps) =>
@@ -219,7 +233,7 @@ void main() => group('$BarcodeScanner', () {
     });
 
     testWidgets('a custom mask fills the preview without affecting the visor or focus gestures', (tester) async {
-      const crop = CropRect(scaleWidth: .5, scaleHeight: .5, offsetX: .25);
+      const crop = CropRect.fromLTRB(.375, .25, .125, .25);
       const maskKey = ValueKey('custom-mask');
       late Rect opening;
       await tester.pumpWidget(
@@ -365,7 +379,7 @@ void main() => group('$BarcodeScanner', () {
           BarcodeScanner(
             camera: testCamera,
             onScan: (_) {},
-            cropRect: const CropRect(scaleWidth: .5, scaleHeight: .5, offsetX: .25, offsetY: -.25),
+            cropRect: const CropRect.fromLTRB(.375, .125, .125, .375),
             focusBuilder: (details) {
               builds++;
               focus = details;
@@ -503,7 +517,8 @@ void main() => group('$BarcodeScanner', () {
         await tester.pump();
       }
       expect(attempts, 2);
-      expect(errors.single, isA<StateError>());
+      expect(errors, isEmpty);
+      expect(tester.takeException(), isA<StateError>());
       expect(results.single.rawValue, 'second');
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(milliseconds: 300));
@@ -903,7 +918,8 @@ void main() => group('$BarcodeScanner', () {
       bool scanning = false,
       int delay = 0,
       ValueChanged<Object>? onError,
-      ValueChanged<bool>? onFlash,
+      VoidCallback? onSettingsStart,
+      ValueChanged<List<CameraSettingFailure<Object?>>>? onSettingsResult,
       ValueChanged<Barcode>? onScan,
     }) => MaterialApp(
       home: SizedBox(
@@ -921,7 +937,8 @@ void main() => group('$BarcodeScanner', () {
           scanDelay: delay,
           onScan: onScan ?? (_) {},
           onError: onError,
-          onChangeFlashState: onFlash,
+          onSettingsStart: onSettingsStart,
+          onSettingsResult: onSettingsResult,
         ),
       ),
     );
@@ -933,11 +950,11 @@ void main() => group('$BarcodeScanner', () {
     }
 
     testWidgets('widget parameters configure capture and recognition without a controller', (tester) async {
-      await tester.pumpWidget(page(zoom: 2, flash: true, scanning: true, delay: 200, crop: const CropRect(scaleWidth: .6)));
+      await tester.pumpWidget(page(zoom: 2, flash: true, scanning: true, delay: 200, crop: const CropRect.symmetric(horizontal: .2)));
       await tester.pump();
       final resume = harness.calls.singleWhere((call) => call.method == 'capture');
       expect((resume.arguments as Map)['configuration'], allOf(containsPair('zoomRatio', 2.0), containsPair('torchEnabled', true)));
-      expect((resume.arguments as Map)['configuration'], containsPair('cropRect', const CropRect(scaleWidth: .6).toJson()));
+      expect((resume.arguments as Map)['configuration'], containsPair('cropRect', const CropRect.symmetric(horizontal: .2).toJson()));
       final previewSize = tester.getSize(find.byType(BarcodeScanner));
       expect((resume.arguments as Map)['geometry'], {'width': previewSize.width, 'height': previewSize.height});
       expect(resume.arguments, containsPair('delay', 200));
@@ -950,28 +967,28 @@ void main() => group('$BarcodeScanner', () {
       await tester.pumpWidget(page());
       await tester.pump();
       harness.calls.clear();
-      await tester.pumpWidget(page(zoom: 3, flash: true, scanning: true, delay: 150, crop: const CropRect(scaleWidth: .5)));
+      await tester.pumpWidget(page(zoom: 3, flash: true, scanning: true, delay: 150, crop: const CropRect.symmetric(horizontal: .25)));
       await tester.pump();
       expect(harness.methods, ['updateCameraSettings', 'startScan']);
       expect(harness.calls.first.arguments, {
         'captureId': harness.leases.values.single,
         'zoomRatio': 3.0,
         'torchEnabled': true,
-        'cropRect': const CropRect(scaleWidth: .5).toJson(),
+        'cropRect': const CropRect.symmetric(horizontal: .25).toJson(),
       });
       expect(harness.methods, isNot(contains('setScanDelay')));
       expect(harness.calls.singleWhere((call) => call.method == 'startScan').arguments, containsPair('delay', 150));
       expect(harness.methods, isNot(contains('registerScanner')));
       expect(harness.methods, isNot(contains('capture')));
       harness.calls.clear();
-      await tester.pumpWidget(page(zoom: 3, flash: true, scanning: true, delay: 150, crop: const CropRect(scaleWidth: .5)));
+      await tester.pumpWidget(page(zoom: 3, flash: true, scanning: true, delay: 150, crop: const CropRect.symmetric(horizontal: .25)));
       await tester.pump();
       expect(harness.calls, isEmpty);
       await close(tester);
     });
 
     testWidgets('null crop restores the full preview', (tester) async {
-      await tester.pumpWidget(page(crop: const CropRect(scaleWidth: .5)));
+      await tester.pumpWidget(page(crop: const CropRect.symmetric(horizontal: .25)));
       await tester.pump();
       harness.calls.clear();
       await tester.pumpWidget(page());
@@ -1022,6 +1039,163 @@ void main() => group('$BarcodeScanner', () {
       await close(tester);
     });
 
+    testWidgets('one loading interval covers capture, overlapping changes and only the latest failures', (tester) async {
+      final events = <Object>[];
+      final capture = Completer<Object?>();
+      final update = Completer<Object?>();
+      harness.handler = (call) async {
+        if (call.method == 'capture') return capture.future;
+        if (call.method == 'updateCameraSettings') return update.future;
+        return null;
+      };
+      Widget scanner(double zoom, bool flash) => page(
+        zoom: zoom,
+        flash: flash,
+        scanning: true,
+        onSettingsStart: () => events.add('start'),
+        onSettingsResult: events.add,
+        onError: events.add,
+      );
+      await tester.pumpWidget(scanner(3, false));
+      await tester.pumpWidget(scanner(4, true));
+      expect(events, ['start']);
+      capture.complete({'zoomRatio': 1.0, 'fps': 24});
+      await tester.pump();
+      expect(events, ['start']);
+      expect(harness.calls.last.arguments, containsPair('zoomRatio', 4.0));
+      update.complete({'torchEnabled': false, 'torchEnabledMessage': 'Busy'});
+      await tester.pump();
+      expect(events, [
+        'start',
+        [isA<FpsUnsupported>(), isA<FlashRejected>()],
+      ]);
+      final failures = events.last as List<CameraSettingFailure<Object?>>;
+      expect(failures.first.actual, 24);
+      expect(failures.last.message, 'Busy');
+      expect(failures.last.actual, false);
+      harness.calls.clear();
+      await tester.pumpWidget(scanner(4, false));
+      await tester.pump();
+      expect(harness.calls, isEmpty);
+      expect(events, hasLength(2));
+      await close(tester);
+    });
+
+    testWidgets('accepting a new resolution does not retry the rejected FPS or restart loading', (tester) async {
+      final events = <Object>[];
+      harness.handler =
+          (call) async =>
+              call.method == 'capture'
+                  ? {
+                    'resolution': {'width': 640, 'height': 480},
+                    'fps': 24,
+                  }
+                  : null;
+      Widget scanner(CameraResolution resolution, int fps) => MaterialApp(
+        home: BarcodeScanner(
+          camera: testCamera,
+          resolution: resolution,
+          fps: fps,
+          onScan: (_) {},
+          onSettingsStart: () => events.add('start'),
+          onSettingsResult: events.add,
+        ),
+      );
+      await tester.pumpWidget(scanner(CameraResolution.hd, 30));
+      await tester.pump();
+      expect(events, [
+        'start',
+        [isA<ResolutionUnsupported>(), isA<FpsUnsupported>()],
+      ]);
+      harness.calls.clear();
+      await tester.pumpWidget(scanner(CameraResolution.sd, 30));
+      await tester.pumpWidget(scanner(CameraResolution.sd, 24));
+      await tester.pump();
+      expect(events, hasLength(2));
+      expect(harness.calls, isEmpty);
+      await close(tester);
+    });
+
+    testWidgets('changes to an idle camera wait until resume to report a settings result', (tester) async {
+      final events = <Object>[];
+      Widget scanner(bool paused, double zoom) =>
+          page(paused: paused, zoom: zoom, onSettingsStart: () => events.add('start'), onSettingsResult: events.add);
+      await tester.pumpWidget(scanner(false, 1));
+      await tester.pump();
+      await tester.pumpWidget(scanner(true, 1));
+      await tester.pump();
+      events.clear();
+      await tester.pumpWidget(scanner(true, 0));
+      await tester.pump();
+      expect(events, isEmpty);
+      await tester.pumpWidget(scanner(false, 0));
+      await tester.pump();
+      expect(events, [
+        'start',
+        [isA<ZoomOutOfRange>()],
+      ]);
+      await close(tester);
+    });
+
+    testWidgets('a failed startup ends loading once and reports the critical error separately', (tester) async {
+      final events = <Object>[];
+      harness.handler = (call) async {
+        if (call.method == 'capture') throw PlatformException(code: '2');
+        return null;
+      };
+      await tester.pumpWidget(page(onSettingsStart: () => events.add('start'), onSettingsResult: events.add, onError: events.add));
+      await tester.pump();
+      expect(events, [
+        'start',
+        [isA<SettingsInterrupted>()],
+        isA<CameraPermissionException>(),
+      ]);
+      await close(tester);
+    });
+
+    testWidgets('only settings commands trigger the loading callbacks, and both can rebuild their parent', (tester) async {
+      final states = <bool>[];
+      var zoom = 1.0;
+      late StateSetter update;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return BarcodeScanner(
+                camera: testCamera,
+                zoomRatio: zoom,
+                onScan: (_) {},
+                onSettingsStart: () => setState(() => states.add(true)),
+                onSettingsResult: (failures) {
+                  expect(failures, isEmpty);
+                  setState(() => states.add(false));
+                },
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(states, [true, false]);
+      await tester.tap(find.byType(ScannerOverlay));
+      await tester.pump();
+      expect(states, [true, false]);
+      final pending = Completer<void>();
+      harness.handler = (call) async {
+        if (call.method == 'updateCameraSettings') await pending.future;
+        return null;
+      };
+      update(() => zoom = 2);
+      await tester.pump();
+      expect(states, [true, false, true]);
+      pending.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(states, [true, false, true, false]);
+      await close(tester);
+    });
+
     testWidgets('changed error callback receives a typed control failure once', (tester) async {
       final first = <Object>[];
       final latest = <Object>[];
@@ -1055,8 +1229,8 @@ void main() => group('$BarcodeScanner', () {
                 camera: testCamera,
                 zoomRatio: 0,
                 onScan: (_) {},
-                onError: (error) {
-                  errors.add(error);
+                onSettingsResult: (failures) {
+                  errors.addAll(failures);
                   setState(() => broken = true);
                 },
               );
@@ -1066,9 +1240,9 @@ void main() => group('$BarcodeScanner', () {
       );
       await tester.pump();
       expect(errors, hasLength(1));
-      expect(errors.single, isArgumentError);
+      expect(errors.single, isA<ZoomOutOfRange>());
       expect(find.text('Scanner failed'), findsOneWidget);
-      expect(harness.methods, isNot(contains('capture')));
+      expect(harness.methods, contains('capture'));
       expect(harness.errors, isEmpty);
       await close(tester);
     });
@@ -1136,16 +1310,16 @@ void main() => group('$BarcodeScanner', () {
       await close(tester);
     });
 
-    testWidgets('invalid snapshot applies no partial changes and can be corrected', (tester) async {
+    testWidgets('invalid delay does not block zoom and flash', (tester) async {
       final errors = <Object>[];
-      await tester.pumpWidget(page(zoom: 2, onError: errors.add));
+      await tester.pumpWidget(page(zoom: 2, onSettingsResult: errors.addAll));
       await tester.pump();
       harness.calls.clear();
-      await tester.pumpWidget(page(zoom: 3, flash: true, delay: -1, onError: errors.add));
+      await tester.pumpWidget(page(zoom: 3, flash: true, delay: -1, onSettingsResult: errors.addAll));
       await tester.pump();
-      expect(errors.single, isA<RangeError>());
-      expect(harness.calls, isEmpty);
-      await tester.pumpWidget(page(zoom: 3, flash: true, delay: 100, onError: errors.add));
+      expect(errors.single, isA<InvalidScanDelay>());
+      expect(harness.calls.single.arguments, containsPair('zoomRatio', 3.0));
+      await tester.pumpWidget(page(zoom: 3, flash: true, delay: 100, onSettingsResult: errors.addAll));
       await tester.pump();
       expect(harness.methods, ['updateCameraSettings']);
       expect(harness.methods, isNot(contains('setScanDelay')));
@@ -1154,16 +1328,16 @@ void main() => group('$BarcodeScanner', () {
     });
 
     testWidgets('invalid input keeps the accepted crop, live preview and recognition indicator', (tester) async {
-      const crop = CropRect(scaleWidth: .5);
+      const crop = CropRect.symmetric(horizontal: .25);
       final errors = <Object>[];
-      await tester.pumpWidget(page(crop: crop, scanning: true, onError: errors.add));
+      await tester.pumpWidget(page(crop: crop, scanning: true, onSettingsResult: errors.addAll));
       await tester.pump();
 
-      await tester.pumpWidget(page(paused: true, delay: -1, onError: errors.add));
+      await tester.pumpWidget(page(crop: const CropRect.all(.5), scanning: true, delay: -1, onSettingsResult: errors.addAll));
       await tester.pump();
 
       final overlay = tester.widget<ScannerOverlay>(find.byType(ScannerOverlay));
-      expect(errors, [isA<RangeError>()]);
+      expect(errors, [isA<InvalidCropRect>(), isA<InvalidScanDelay>()]);
       expect(overlay.crop, same(crop));
       expect(overlay.scanning, isTrue);
       expect(overlay.focusEnabled, isTrue);
@@ -1188,65 +1362,60 @@ void main() => group('$BarcodeScanner', () {
       await close(tester);
     });
 
-    testWidgets('rebuilding with the same NaN settings reports one error and never starts the camera', (tester) async {
+    testWidgets('rebuilding with the same NaN settings reports one error and starts once', (tester) async {
       final errors = <Object>[];
       for (var i = 0; i < 3; i++) {
-        await tester.pumpWidget(page(zoom: double.nan, onError: errors.add));
+        await tester.pumpWidget(page(zoom: double.nan, onSettingsResult: errors.addAll));
       }
-      expect(errors, [isArgumentError]);
-      expect(harness.calls, isEmpty);
+      expect(errors, [isA<ZoomOutOfRange>()]);
+      expect(harness.methods.where((m) => m == 'capture'), hasLength(1));
       await close(tester);
     });
 
-    testWidgets('a native zoom rejection survives visibility changes until settings change', (tester) async {
+    testWidgets('a native zoom rejection restores the confirmed value across visibility changes', (tester) async {
       final errors = <Object>[];
       harness.handler = (call) async {
-        if (call.method == 'capture') throw PlatformException(code: '6');
+        if (call.method == 'capture' && (call.arguments as Map)['configuration']['zoomRatio'] == 20) throw PlatformException(code: '6');
         return null;
       };
-      await tester.pumpWidget(page(zoom: 20, onError: errors.add));
+      await tester.pumpWidget(page(zoom: 20, onSettingsResult: errors.addAll));
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(errors, [isA<ZoomUnavailableException>()]);
-      expect(harness.methods.where((method) => method == 'capture'), hasLength(1));
+      expect(errors, [isA<ZoomRejected>()]);
+      expect(harness.methods.where((method) => method == 'capture'), hasLength(3));
 
       harness.handler = null;
       await tester.pumpWidget(page(zoom: 2, onError: errors.add));
       await tester.pump();
-      expect(harness.methods.where((method) => method == 'capture'), hasLength(2));
+      expect(harness.methods.last, 'updateCameraSettings');
       await close(tester);
     });
 
-    testWidgets('correcting invalid initial settings to defaults starts the existing widget', (tester) async {
+    testWidgets('correcting invalid initial settings to defaults reuses the existing capture', (tester) async {
       final errors = <Object>[];
-      await tester.pumpWidget(page(zoom: 0, onError: errors.add));
+      await tester.pumpWidget(page(zoom: 0, onSettingsResult: errors.addAll));
       await tester.pump();
       expect(errors, hasLength(1));
-      expect(harness.methods, isNot(contains('capture')));
-      await tester.pumpWidget(page(onError: errors.add));
-      await tester.pump();
       expect(harness.methods, contains('capture'));
-      expect(harness.methods, isNot(contains('registerScanner')));
+      await tester.pumpWidget(page(onSettingsResult: errors.addAll));
+      await tester.pump();
+      expect(harness.methods.where((m) => m == 'capture'), hasLength(1));
       await close(tester);
     });
 
-    testWidgets('new scan and torch callbacks replace old ones without recapturing', (tester) async {
+    testWidgets('a new scan callback replaces the old one without recapturing', (tester) async {
       final oldScans = <Barcode>[];
       final newScans = <Barcode>[];
-      final oldFlash = <bool>[];
-      final newFlash = <bool>[];
-      await tester.pumpWidget(page(scanning: true, onScan: oldScans.add, onFlash: oldFlash.add));
+      await tester.pumpWidget(page(scanning: true, onScan: oldScans.add));
       await tester.pump();
       harness.calls.clear();
-      await tester.pumpWidget(page(scanning: true, onScan: newScans.add, onFlash: newFlash.add));
+      await tester.pumpWidget(page(scanning: true, onScan: newScans.add));
       await harness.event(harness.leases.keys.single, 'updated callback');
       expect(oldScans, isEmpty);
-      expect(oldFlash, isEmpty);
       expect(newScans.single.rawValue, 'updated callback');
-      expect(newFlash, [true]);
       expect(harness.calls, isEmpty);
       await close(tester);
     });
@@ -1318,52 +1487,71 @@ void main() => group('$BarcodeScanner', () {
       expect(updatedPreview, same(preview));
     });
 
-    testWidgets('unsupported torch and focus stay silent without focus feedback', (tester) async {
+    testWidgets('unsupported torch reports each enable request once and keeps scanning', (tester) async {
       const front = Camera(id: 'front', position: CameraPosition.front);
       final errors = <Object>[];
-      await tester.pumpWidget(page(camera: front, flash: true, scanning: true, onError: errors.add));
+      final values = <Barcode>[];
+      Widget scanner(bool flash) => page(camera: front, flash: flash, scanning: true, onSettingsResult: errors.addAll, onScan: values.add);
+
+      await tester.pumpWidget(scanner(true));
       await tester.pump();
       final args = harness.calls.singleWhere((call) => call.method == 'capture').arguments as Map;
-      expect(args['configuration']['camera']['id'], 'front');
       expect(args['configuration']['torchEnabled'], false);
-      expect(args['subscriptionId'], isNotNull);
-      expect(find.byType(ScannerFocus), findsNothing);
-      await tester.tap(find.byType(ScannerOverlay));
-      await tester.longPress(find.byType(ScannerOverlay));
-      await tester.pumpWidget(page(camera: front, scanning: true, onError: errors.add));
-      await tester.pumpWidget(page(camera: front, flash: true, scanning: true, onError: errors.add));
+      expect(errors.single, isA<FlashUnsupported>().having((error) => error.actual, 'actual', false));
+
+      await tester.pumpWidget(scanner(true));
+      await tester.pumpWidget(scanner(false));
+      expect(errors, hasLength(1));
+      await tester.pumpWidget(scanner(true));
       await tester.pump();
-      expect(find.byType(ScannerFocus), findsNothing);
-      expect(harness.methods, isNot(contains('focus')));
+      expect(errors, [isA<FlashUnsupported>(), isA<FlashUnsupported>()]);
       expect(harness.methods, isNot(contains('updateCameraSettings')));
-      expect(errors, isEmpty);
+      await harness.event(harness.leases.keys.single, 'still scanning');
+      expect(values.single.rawValue, 'still scanning');
       await close(tester);
     });
 
-    testWidgets('strict mode reports unsupported requests and keeps scanning', (tester) async {
-      addTearDown(() => MLKitUtils.throwOnUnsupportedCameraFeatures = false);
-      final errors = <Object>[];
-      const front = Camera(id: 'front', position: CameraPosition.front);
-      MLKitUtils.throwOnUnsupportedCameraFeatures = true;
-      await tester.pumpWidget(page(camera: front, flash: true, scanning: true, onError: errors.add));
+    testWidgets('a failed focus gesture leaves scanning active without error or settings callbacks', (tester) async {
+      final events = <Object>[];
+      final values = <Barcode>[];
+      await tester.pumpWidget(
+        page(
+          scanning: true,
+          onScan: values.add,
+          onError: events.add,
+          onSettingsStart: () => events.add('start'),
+          onSettingsResult: events.add,
+        ),
+      );
       await tester.pump();
-      expect(errors.single, isA<FlashUnavailableException>());
+      events.clear();
+      harness.calls.clear();
+      harness.handler = (call) async {
+        if (call.method == 'focus') throw PlatformException(code: '9', message: 'Focus failed');
+        return null;
+      };
+
+      await tester.tap(find.byType(ScannerOverlay));
+      await tester.pump();
+      expect(harness.methods, ['focus']);
+      expect(events, isEmpty);
+      await harness.event(harness.leases.keys.single, 'still scanning');
+      expect(values.single.rawValue, 'still scanning');
+      await close(tester);
+    });
+
+    testWidgets('a camera without point focus disables gestures and feedback without errors', (tester) async {
+      const front = Camera(id: 'front', position: CameraPosition.front);
+      final errors = <Object>[];
+      await tester.pumpWidget(page(camera: front, scanning: true, onError: errors.add));
+      await tester.pump();
+      expect(tester.widget<ScannerOverlay>(find.byType(ScannerOverlay)).onFocus, isNull);
       await tester.tap(find.byType(ScannerOverlay));
       await tester.longPress(find.byType(ScannerOverlay));
       await tester.pump();
-      expect(errors.whereType<FocusUnavailableException>(), hasLength(2));
       expect(find.byType(ScannerFocus), findsNothing);
       expect(harness.methods, isNot(contains('focus')));
-      expect(tester.widget<ScannerOverlay>(find.byType(ScannerOverlay)).scanning, isTrue);
-      MLKitUtils.throwOnUnsupportedCameraFeatures = false;
-      await tester.tap(find.byType(ScannerOverlay));
-      await tester.pump();
-      expect(errors, hasLength(3));
-      await tester.pumpWidget(page(camera: front, scanning: true, onError: errors.add));
-      MLKitUtils.throwOnUnsupportedCameraFeatures = true;
-      await tester.pumpWidget(page(camera: front, flash: true, scanning: true, onError: errors.add));
-      await tester.pump();
-      expect(errors.whereType<FlashUnavailableException>(), hasLength(2));
+      expect(errors, isEmpty);
       await tester.pumpWidget(page(scanning: true, onError: errors.add));
       await tester.pump();
       expect(find.byType(ScannerFocus), findsOneWidget);
@@ -1502,23 +1690,24 @@ void main() => group('$BarcodeScanner', () {
       await close(tester);
     });
 
-    testWidgets('a new session waits for invalid settings to be corrected', (tester) async {
+    testWidgets('a new session applies corrected zoom incrementally', (tester) async {
       final errors = <Object>[];
       await tester.pumpWidget(page(key: const ValueKey(0), zoom: 2));
       await tester.pump();
       harness.calls.clear();
 
-      await tester.pumpWidget(page(key: const ValueKey(1), zoom: 0, onError: errors.add));
+      await tester.pumpWidget(page(key: const ValueKey(1), zoom: 0, onSettingsResult: errors.addAll));
       await tester.pump();
 
-      expect(errors, [isArgumentError]);
-      expect(harness.methods, isNot(contains('capture')));
+      expect(errors, [isA<ZoomOutOfRange>()]);
+      expect(harness.methods, contains('capture'));
 
-      await tester.pumpWidget(page(key: const ValueKey(1), zoom: 3, onError: errors.add));
+      await tester.pumpWidget(page(key: const ValueKey(1), zoom: 3, onSettingsResult: errors.addAll));
       await tester.pump();
 
       final capture = harness.calls.singleWhere((call) => call.method == 'capture');
-      expect((capture.arguments as Map)['configuration'], containsPair('zoomRatio', 3.0));
+      expect((capture.arguments as Map)['configuration'], containsPair('zoomRatio', 1.0));
+      expect(harness.calls.last.arguments, containsPair('zoomRatio', 3.0));
       expect(errors, hasLength(1));
       expect(harness.errors, isEmpty);
       await close(tester);
@@ -2005,7 +2194,13 @@ void main() => group('$BarcodeScanner', () {
             builder: (context, setState) {
               update = setState;
               return Scaffold(
-                body: BarcodeScanner(camera: testCamera, zoomRatio: zoom, scanning: true, onScan: values.add, onError: errors.add),
+                body: BarcodeScanner(
+                  camera: testCamera,
+                  zoomRatio: zoom,
+                  scanning: true,
+                  onScan: values.add,
+                  onSettingsResult: errors.addAll,
+                ),
               );
             },
           ),
@@ -2015,7 +2210,7 @@ void main() => group('$BarcodeScanner', () {
       final viewId = harness.leases.keys.single;
       update(() => zoom = 0);
       await tester.pump();
-      expect(errors, contains(isArgumentError));
+      expect(errors, contains(isA<ZoomOutOfRange>()));
       harness.calls.clear();
 
       await openPopup(tester, navigator);
@@ -2338,7 +2533,7 @@ void main() => group('$BarcodeScanner', () {
     late RuntimeHarness harness;
     late StateSetter updateScanner;
     var cameraPaused = false;
-    CropRect crop = const CropRect(offsetY: -.2);
+    CropRect crop = const CropRect.only(top: -.1, bottom: .1);
     setUp(() => harness = RuntimeHarness());
     tearDown(() => harness.dispose());
 
@@ -2347,7 +2542,7 @@ void main() => group('$BarcodeScanner', () {
 
     Future<void> mount(WidgetTester tester, {TargetPlatform platform = TargetPlatform.android, bool reduceMotion = false}) async {
       cameraPaused = false;
-      crop = const CropRect(offsetY: -.2);
+      crop = const CropRect.only(top: -.1, bottom: .1);
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData(platform: platform),
@@ -2526,7 +2721,7 @@ void main() => group('$BarcodeScanner', () {
       await tester.longPress(overlay);
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      updateScanner(() => crop = const CropRect(offsetX: .2, offsetY: .2));
+      updateScanner(() => crop = const CropRect.fromLTRB(.1, .1, -.1, -.1));
       await tester.pump();
       expect(
         painting(tester),

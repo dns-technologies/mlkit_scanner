@@ -6,13 +6,16 @@ See [Migration from the controller API](README.md#migration-from-the-controller-
 - Stop the camera when both preview and recognition are disabled. Retain scanner resources until capture release.
 - Keep camera selection per capture. Set `allowLensSwitching` to `false` to pin the main lens of a camera group on Android and iOS. Individual lenses stay fixed.
 - Expose frame rate targets per camera and lens through `Camera.fpsRanges` and `Camera.supportedFpsFor(resolution)`. The example updates its FPS controls when the camera, lens or resolution changes.
-- Expose torch, point focus and zoom capabilities on `Camera`. Unsupported torch and focus requests are ignored by default. Enable `MLKitUtils.throwOnUnsupportedCameraFeatures` to receive errors through `onError`.
+- Expose torch, point focus and zoom capabilities on `Camera`. Without point focus, the scanner disables focus gestures and animations. Enabling an unavailable torch returns `FlashUnsupported` while scanning continues.
+- Add `onSettingsStart` and `onSettingsResult` for initial capture and later settings changes. Independent controls continue after a rejection. Each `CameraSettingFailure` carries the requested and accepted values.
 - Add `BarcodeScanner.maskBuilder`, `BarcodeScanner.visorBuilder` and `BarcodeScanner.focusBuilder` to customize the dimming mask, recognition guide and focus feedback independently. Return `const SizedBox.shrink()` to hide a layer while preserving recognition and focus gestures.
 - Custom focus widgets receive the focus point, requested mode and gesture sequence number. Only the default `ScannerFocus` widget runs the pulse and lock animations.
 - Add `BarcodeScanner.selectBarcode` to choose one of the decoded barcodes in a frame. The default delivers the first match to `onScan`.
 - Expose normalized `Barcode.boundingBox` when ML Kit provides bounds on Android and iOS.
+- **Breaking:** Reserve `onError` for critical scanner failures. Handle rejected or adjusted controls in `onSettingsResult`. Application callback and preview retention errors go to Flutter.
+- **Breaking:** Remove `BarcodeScanner.onChangeFlashState`. Use `flashEnabled` to control the torch on Android and iOS.
 - **Breaking:** Make `BarcodeScanner` declarative with `zoomRatio`, `flashEnabled`, `cropRect`, `camera`, `cameraPaused`, `scanning` and `scanDelay`. Update properties through Flutter state instead of controller commands.
-- **Breaking:** Remove the public `BarcodeScannerController`, `BarcodeScannerInitializeCallback`, `initialArguments`, `ScannerParameters`, `AndroidScannerParameters`, `IosScannerParameters`, `onScannerInitialized` and `onCameraInitializeError`. Pass settings directly to the widget and receive failures through `onError(Object)`.
+- **Breaking:** Remove the public `BarcodeScannerController`, `BarcodeScannerInitializeCallback`, `initialArguments`, `ScannerParameters`, `AndroidScannerParameters`, `IosScannerParameters`, `onScannerInitialized` and `onCameraInitializeError`. Pass settings directly to the widget and receive critical failures through `onError(Object)`.
 - **Breaking:** Replace normalized linear zoom (`setZoom`, range 0–1) with absolute `zoomRatio` (`1.0` is the default magnification). Supported ratios depend on the selected camera.
 - **Breaking:** Apply `scanDelay` in milliseconds after successful recognition on both platforms; attempts without a barcode use a fixed 1-second cooldown. Remove the initial scan delay and frame-count-based sampling.
 - **Breaking:** Require Flutter 3.29, Dart 3.7 and iOS 12.0 or newer.
@@ -23,9 +26,11 @@ See [Migration from the controller API](README.md#migration-from-the-controller-
 - Unify focus-overlay dimensions, easing and timing on Android and iOS; retain immediate feedback when animations are disabled.
 - Retain independent settings for each scanner and apply the latest desired state after pending operations. Batch changed zoom, flash and crop settings into one native call.
 - Keep recognition disabled by default (`scanning: false`). Set `cropRect` to `null` to restore the full preview.
+- **Breaking:** Replace `CropRect` scales and center offsets with fractional edge insets. Use `CropRect.all`, `CropRect.symmetric`, `CropRect.only` or `CropRect.fromLTRB`. See the [migration guide](README.md#migration-from-the-controller-api) for conversion formulas.
 - Add `CameraException` with descriptive messages and native stack traces. Deliver initialization, capture and control errors outside build, suppress stale errors after disposal, and use a new `ValueKey` for explicit retries in the example.
+- **Breaking:** Pass the required `code` argument when constructing a `ScannerException` subtype directly. `ScannerException.fromPlatformException` forwards the original platform code.
 - Map all native failures to `ScannerException` subtypes on Android and iOS, including methods returning values. Preserve unknown codes in `UnknownScannerException`, expose diagnostics through `message` and `stacktrace` without a separate native cause API, and retain known iOS error categories during camera controls and startup.
-- Validate zoom, crop and scan delay before applying settings; report invalid configuration through `onError` and allow corrected settings on the same widget.
+- Validate settings independently and keep the last accepted value for each invalid field.
 - Keep the camera session alive beneath dropdowns and dialogs while suspending recognition; transfer ownership when a modal contains another scanner.
 - Add `MLKitUtils.cameraShutdownDelay` (300 ms by default) for disposing scanner resources after capture release. A new capture cancels shutdown. Backgrounding the app stops camera work immediately.
 - Keep a new paused scanner idle until resume, even when it replaces a scanner with a live camera.

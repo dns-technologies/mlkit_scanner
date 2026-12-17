@@ -30,6 +30,7 @@ void main() {
 
     test('unknown platform code maps to unknown format', () {
       expect(BarcodeFormatCode.fromCode(-1), BarcodeFormat.unknown);
+      expect(BarcodeFormatCode.fromCode(99).code, 0);
     });
   });
 }

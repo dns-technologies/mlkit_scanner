@@ -15,10 +15,9 @@ void main() => group('$ScannerOverlay', () {
             width: 200,
             height: 100,
             child: ScannerOverlay(
-              crop: const CropRect(scaleWidth: .5, scaleHeight: .5, offsetX: .25, offsetY: -.25),
+              crop: const CropRect.fromLTRB(.375, .125, .125, .375),
               visorBuilder: (_) => const SizedBox.shrink(),
               scanning: false,
-              focusEnabled: false,
             ),
           ),
         ),
@@ -46,7 +45,7 @@ void main() => group('$ScannerOverlay', () {
         child: SizedBox(
           width: 200,
           height: 100,
-          child: ScannerOverlay(crop: crop, scanning: true, visorBuilder: (_) => const SizedBox(key: key), focusEnabled: false),
+          child: ScannerOverlay(crop: crop, scanning: true, visorBuilder: (_) => const SizedBox(key: key)),
         ),
       ),
     );
@@ -54,10 +53,10 @@ void main() => group('$ScannerOverlay', () {
     final preview = tester.getRect(find.byType(ScannerOverlay));
     expect(tester.widget<ScannerMask>(mask).area, Offset.zero & preview.size);
     expect(tester.getRect(find.byKey(key)), preview);
-    await tester.pumpWidget(page(const CropRect(scaleWidth: .5, scaleHeight: .5, offsetX: 1, offsetY: -.25)));
+    await tester.pumpWidget(page(const CropRect.fromLTRB(.75, .125, -.25, .375)));
     expect(tester.getRect(find.byKey(key)), const Rect.fromLTWH(150, 12.5, 50, 50).shift(preview.topLeft));
     expect(tester.widget<ScannerMask>(mask).area, const Rect.fromLTWH(150, 12.5, 50, 50));
-    await tester.pumpWidget(page(const CropRect(offsetX: 3)));
+    await tester.pumpWidget(page(const CropRect.only(left: 1.5, right: -1.5)));
     expect(find.byKey(key), findsNothing);
     expect(tester.widget<ScannerMask>(mask).area, Rect.zero);
     expect(find.byType(ScannerOverlay), paints..rect(rect: const Rect.fromLTWH(0, 0, 200, 100), color: const Color(0x78000000)));
@@ -73,9 +72,8 @@ void main() => group('$ScannerOverlay', () {
               height: 100,
               child: RepaintBoundary(
                 child: ScannerOverlay(
-                  crop: const CropRect(scaleWidth: .5, scaleHeight: .5),
+                  crop: const CropRect.all(.25),
                   scanning: true,
-                  focusEnabled: false,
                   visorBuilder:
                       (_) => Stack(
                         clipBehavior: clip,
@@ -110,7 +108,7 @@ void main() => group('$ScannerOverlay', () {
 
   for (final size in [const Size(300, 400), const Size(400, 800)]) {
     testWidgets('the lock appears beside the circle without overlap at size $size', (tester) async {
-      const crop = CropRect(scaleWidth: .8, scaleHeight: .6, offsetX: .2, offsetY: -.2);
+      const crop = CropRect.only(left: .2, top: .1, bottom: .3);
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
@@ -118,7 +116,7 @@ void main() => group('$ScannerOverlay', () {
           home: Center(
             child: SizedBox.fromSize(
               size: size,
-              child: RepaintBoundary(child: ScannerOverlay(crop: crop, scanning: true, focusEnabled: true, onFocus: (_) {})),
+              child: RepaintBoundary(child: ScannerOverlay(crop: crop, scanning: true, onFocus: (_) {})),
             ),
           ),
         ),
@@ -138,7 +136,7 @@ void main() => group('$ScannerOverlay', () {
           image.dispose();
         }
       });
-      final center = Offset(size.width * (1 + crop.offsetX) / 2, size.height * (1 + crop.offsetY) / 2);
+      final center = Offset(size.width * .6, size.height * .4);
       final circle = components!.singleWhere((rect) => rect.contains(center));
       final lock = components.where((rect) => rect != circle).fold<Rect?>(null, (bounds, rect) => bounds?.expandToInclude(rect) ?? rect);
       expect(lock, isNotNull, reason: 'The circle and lock should be separate shapes');
@@ -212,12 +210,7 @@ abstract final class _OverlayFrames {
             width: 300,
             height: 400,
             child: RepaintBoundary(
-              child: ScannerOverlay(
-                crop: const CropRect(scaleWidth: .8, scaleHeight: .6, offsetX: .2, offsetY: -.2),
-                scanning: true,
-                focusEnabled: true,
-                onFocus: (_) {},
-              ),
+              child: ScannerOverlay(crop: const CropRect.only(left: .2, top: .1, bottom: .3), scanning: true, onFocus: (_) {}),
             ),
           ),
         ),

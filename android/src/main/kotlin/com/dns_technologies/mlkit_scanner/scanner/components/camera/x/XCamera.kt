@@ -88,6 +88,12 @@ internal class XCamera(
     private var readiness = CompletableDeferred<Unit>()
     override val torchEnabled: Boolean?
         get() = binding?.camera?.cameraInfo?.torchState?.value?.let { it == androidx.camera.core.TorchState.ON }
+    override val zoomRatio: Float?
+        get() = binding?.camera?.cameraInfo?.zoomState?.value?.zoomRatio
+    override val targetFps: Int?
+        get() = binding?.targetFps
+    override val analysisSize: Size?
+        get() = binding?.outputs?.analysis?.resolutionInfo?.resolution
     override val isReady: Boolean
         get() = binding?.isReady == true
     /** Current default-display rotation. */
@@ -474,6 +480,8 @@ internal class XCamera(
         private var frameRateControl: Camera2CameraControl? = null
         /** Last acknowledged exposure range, invalidated when Camera2 closes the device. */
         private var appliedRange = closestFrameRate(outputs.stream.fps, outputs.target.frameRates)
+        /** Target frame rate in frames per second, or null while the exposure range is unconfirmed. */
+        val targetFps: Int? get() = appliedRange?.upper
         /** Last delivered state used to suppress duplicate readiness notifications. */
         private var availability: CameraAvailability? = null
         /** Whether binding setup is complete and camera availability can be reported. */
@@ -514,6 +522,7 @@ internal class XCamera(
             start.stream = start.stream.copy(fps = fps)
             val range = closestFrameRate(fps, outputs.target.frameRates)
             if (range == null || range == appliedRange) return CompletableDeferred(Unit)
+            val previous = appliedRange
             appliedRange = null
             val change = cameraCall("Failed to set camera frame rate to $fps") {
                 val control = frameRateControl ?: Camera2CameraControl.from(camera.cameraControl).also { frameRateControl = it }
@@ -522,12 +531,17 @@ internal class XCamera(
                     .build()
                 control.addCaptureRequestOptions(options)
             }
+            // Confirm the target on the main thread before the scanner reads it for its reply.
+            val confirmed = CompletableDeferred<Unit>()
+            confirmed.invokeOnCompletion { if (confirmed.isCancelled) change.cancel() }
             change.invokeOnCompletion { error ->
-                if (error == null) mainExecutor.execute {
-                    if (binding === this && isReady) appliedRange = range
+                mainExecutor.execute {
+                    if (confirmed.isCompleted) return@execute
+                    if (binding === this && isReady) appliedRange = if (error == null) range else previous
+                    if (error == null) confirmed.complete(Unit) else confirmed.completeExceptionally(error)
                 }
             }
-            return change
+            return confirmed
         }
 
         /** Stops or resumes an existing preview without unbinding the camera or analysis use case. */

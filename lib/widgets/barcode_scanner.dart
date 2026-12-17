@@ -7,16 +7,16 @@ import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/barcode_format.dart';
 import 'package:mlkit_scanner/models/camera.dart';
 import 'package:mlkit_scanner/models/camera_resolution.dart';
+import 'package:mlkit_scanner/models/camera_setting_failure.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
 import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 import 'package:mlkit_scanner/src/widgets/frozen_preview.dart';
 import 'package:mlkit_scanner/widgets/camera_preview.dart';
-
-import 'scanner_focus.dart';
-import 'scanner_mask.dart';
-import 'scanner_overlay.dart';
-import 'scanner_visor.dart';
+import 'package:mlkit_scanner/widgets/scanner_focus.dart';
+import 'package:mlkit_scanner/widgets/scanner_mask.dart';
+import 'package:mlkit_scanner/widgets/scanner_overlay.dart';
+import 'package:mlkit_scanner/widgets/scanner_visor.dart';
 
 /// Displays a native camera preview and recognizes barcodes.
 ///
@@ -31,23 +31,24 @@ class BarcodeScanner extends StatefulWidget {
   const BarcodeScanner({
     required this.onScan,
     this.selectBarcode = _firstBarcode,
-    this.zoomRatio = ScannerConfiguration.defaultZoomRatio,
-    this.flashEnabled = ScannerConfiguration.defaultTorchEnabled,
+    this.zoomRatio = 1.0,
+    this.flashEnabled = false,
     this.cropRect,
     this.maskBuilder = ScannerMask.new,
     this.visorBuilder = ScannerVisor.new,
     this.focusBuilder = ScannerFocus.new,
     required this.camera,
     this.allowLensSwitching = true,
-    this.fps = ScannerConfiguration.defaultFps,
-    this.resolution = ScannerConfiguration.defaultResolution,
-    this.previewEnabled = ScannerConfiguration.defaultPreviewEnabled,
-    this.cameraPaused = ScannerConfiguration.defaultCameraPaused,
-    this.scanning = ScannerConfiguration.defaultScanEnabled,
-    this.barcodeFormats = ScannerConfiguration.defaultBarcodeFormats,
-    this.scanDelay = ScannerConfiguration.defaultScanDelay,
+    this.fps = 30,
+    this.resolution = CameraResolution.hd,
+    this.previewEnabled = true,
+    this.cameraPaused = false,
+    this.scanning = false,
+    this.barcodeFormats = const <BarcodeFormat>{},
+    this.scanDelay = 0,
     this.onError,
-    this.onChangeFlashState,
+    this.onSettingsStart,
+    this.onSettingsResult,
     super.key,
   });
 
@@ -59,7 +60,21 @@ class BarcodeScanner extends StatefulWidget {
   /// The list is nonempty, read-only and filtered by [barcodeFormats].
   final Barcode Function(List<Barcode> barcodes) selectBarcode;
 
-  /// Receives configuration, initialization, camera operation and selection failures.
+  /// Called when initial capture or a batch of settings changes begins.
+  ///
+  /// Overlapping updates share one start and one [onSettingsResult].
+  /// Both callbacks run outside build and can safely call [State.setState].
+  final VoidCallback? onSettingsStart;
+
+  /// Called once per batch with an immutable list of rejected or adjusted settings.
+  ///
+  /// An empty list means success. Each failure describes the latest request for
+  /// its field. Restoring accepted values alone does not start another batch.
+  /// [SettingsInterrupted] ends a batch that could not be confirmed.
+  /// This callback can be used independently of [onSettingsStart].
+  final ValueChanged<List<CameraSettingFailure<Object?>>>? onSettingsResult;
+
+  /// Receives critical scanner failures, including failed camera startup or session loss.
   ///
   /// Native failures use the specific [ScannerException] subtype. The
   /// callback may rebuild or replace this scanner. Change [key] to retry after an error.
@@ -67,16 +82,16 @@ class BarcodeScanner extends StatefulWidget {
   /// Errors from superseded captures and disposed widgets are not delivered.
   final ValueChanged<Object>? onError;
 
-  /// Called on iOS when the torch changes, with the new on/off state.
-  final ValueChanged<bool>? onChangeFlashState;
-
   /// Positive absolute zoom ratio, applied initially and whenever it changes.
   final double zoomRatio;
 
   /// Desired torch state, applied whenever this scanner owns the capture.
+  ///
+  /// If [Camera.hasTorch] is false, enabling the torch reports a
+  /// [FlashUnsupported] through [onSettingsResult] and scanning continues.
   final bool flashEnabled;
 
-  /// Normalized recognition area; null restores the full preview.
+  /// Fractional insets for recognition and focus. Null restores the full preview.
   final CropRect? cropRect;
 
   /// Builds the full-preview layer behind the visor and focus indicators.
@@ -178,8 +193,9 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
     _controller = BarcodeScannerController(
       configuration: widget._configuration,
       onScan: _handleScan,
-      onTorchChanged: (value) => widget.onChangeFlashState?.call(value),
       onError: _report,
+      onSettingsStart: () => widget.onSettingsStart?.call(),
+      onSettingsResult: (failures) => widget.onSettingsResult?.call(failures),
       retainPreview: _retainPreview,
     );
     _controller.captureState.addListener(_onCaptureStateChanged);
@@ -191,7 +207,7 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
     try {
       widget.onScan(widget.selectBarcode(barcodes));
     } catch (error, stack) {
-      _report(error, stack);
+      FlutterError.reportError(FlutterErrorDetails(exception: error, stack: stack, library: 'mlkit_scanner'));
     }
   }
 
@@ -258,7 +274,6 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
                       frameKey: _previewKey,
                       canRetainFrame: () => _controller.isCurrent,
                       paused: _controller.previewPaused,
-                      onError: _controller.reportError,
                     ),
               ),
             ValueListenableBuilder(
@@ -271,8 +286,7 @@ class _BarcodeScannerState extends State<BarcodeScanner> with WidgetsBindingObse
                     visorBuilder: widget.visorBuilder,
                     focusBuilder: widget.focusBuilder,
                     scanning: _active && _controller.isScanning,
-                    focusEnabled: _active && _controller.canFocus,
-                    onFocus: _active && _controller.acceptsFocusGesture ? _focus : null,
+                    onFocus: _active && _controller.canFocus ? _focus : null,
                   ),
             ),
           ],

@@ -27,26 +27,20 @@ enum CameraType {
 
 /// Converts between [CameraType] values and native platform codes.
 extension CameraTypeCode on CameraType {
-  /// Platform code for an unknown camera type.
-  static const _unknownCode = 6;
-
-  /// Platform codes for camera types.
-  static const _typeToCode = {
-    CameraType.wideAngle: 0,
-    CameraType.telephoto: 1,
-    CameraType.dual: 2,
-    CameraType.ultraWide: 3,
-    CameraType.dualWide: 4,
-    CameraType.triple: 5,
-    CameraType.unknown: _unknownCode,
-    CameraType.trueDepth: 7,
-  };
-
   /// Camera types indexed by platform code.
-  static final _codeToType = {for (final entry in _typeToCode.entries) entry.value: entry.key};
+  static final _codeToType = {for (final type in CameraType.values) type.code: type};
 
   /// Platform code of this camera type.
-  int get code => _typeToCode[this] ?? _unknownCode;
+  int get code => switch (this) {
+    CameraType.wideAngle => 0,
+    CameraType.telephoto => 1,
+    CameraType.dual => 2,
+    CameraType.ultraWide => 3,
+    CameraType.dualWide => 4,
+    CameraType.triple => 5,
+    CameraType.unknown => 6,
+    CameraType.trueDepth => 7,
+  };
 
   /// Camera type for a platform code.
   static CameraType fromCode(int code) => _codeToType[code] ?? CameraType.unknown;

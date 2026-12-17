@@ -48,13 +48,11 @@ supplies it. See the [comment guidelines](comment-guidelines.md).
   `BarcodeScannerController` allocates its own `id`. Capture and subscription
   identifiers belong to their respective owners so late events cannot reach
   a replacement.
-- Define local validation once in `ScannerConfiguration.validate`. The
-  controller validates the complete update synchronously before accepting
-  it. The runtime consumes the accepted settings. Keep the last
-  valid settings on invalid input, block new captures and report a repeated
-  invalid request once. Correcting input to the previous settings must also
-  unblock capture. Keep native rejection and retry policy separate from
-  local validation.
+- Define local validation in `ScannerSettings`. Preserve the last accepted
+  value for each rejected field and continue applying independent changes.
+  Pair `onSettingsStart` with one `onSettingsResult` for each batch.
+  Keep critical session failures in `onError`. Restoring a control to its
+  accepted value must not issue another command.
 - The capture session compares desired and applied settings. Apply only
   differences, including explicit resets. When a command finishes, check the
   latest request before issuing more work. Avoid restarting for ordinary
@@ -82,9 +80,10 @@ unmapped enum value must return the code assigned to `unknown`.
 
 Keep the unknown code in one place, shared by the mapping and its fallback.
 Do not implement the fallback by recursively calling the same mapping accessor.
-In Dart, use `codes[this] ?? unknownCode` for encoding and
-`values[code] ?? MyEnum.unknown` for decoding. The fallback must have the return
-type of the mapping: an integer code cannot fall back directly to an enum value.
+In Dart, use an exhaustive `switch (this)` in the `code` getter. Give each enum
+value its own branch so the analyzer flags new values that lack a code.
+Build the reverse lookup from `MyEnum.values` and decode with
+`valuesByCode[code] ?? MyEnum.unknown`.
 
 For enums without `unknown`, preserve their explicit decoding contract; do not
 invent a fallback or silently substitute the first value. This rule concerns a
@@ -113,6 +112,8 @@ above is our project convention, not a claim that Effective Dart mandates it.
 
 In particular:
 
+- Use `package:mlkit_scanner/...` for imports and exports of library files.
+  Keep imports of test helpers outside `lib/` relative to the test file.
 - Use `UpperCamelCase` for types and `lowerCamelCase` for members, variables,
   parameters and constants. Use `lowercase_with_underscores` for source files.
 - Prefer clear, consistent names and explicit types at API boundaries. Let local
@@ -122,7 +123,7 @@ In particular:
   lists; use `late` only when initialization must actually be deferred.
 - For widgets and immutable values such as `Barcode` and `CropRect`, use
   public `final` fields and initializing formals such as `required this.onScan`
-  and `this.scaleWidth = 1`. Use a separate typed parameter when construction
+  and `this.left = 0`. Use a separate typed parameter when construction
   transforms the input or protects mutable state. Avoid private backing
   fields and forwarding getters for unchanged values.
 - Use getters for property-like, side-effect-free access; use methods for work.

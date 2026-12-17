@@ -1,40 +1,41 @@
-/// A normalized barcode recognition rectangle relative to the camera preview.
+/// Insets from the edges of the visible preview to the barcode recognition area.
 ///
-/// Scales describe size relative to the preview; offsets describe displacement
-/// of the rectangle's center from the preview center.
+/// Each inset is a fraction of the corresponding preview dimension.
+/// For example, `CropRect.symmetric(horizontal: .1)` keeps the middle 80% of the width.
+/// Negative insets extend the area beyond the preview.
 class CropRect {
-  const CropRect({this.scaleWidth = 1, this.scaleHeight = 1, this.offsetX = 0, this.offsetY = 0});
+  const CropRect() : this.all(0);
 
-  /// Rectangle width as a fraction of the preview width.
-  ///
-  /// For example, `0.5` makes the recognition area half as wide as the
-  /// preview.
-  final double scaleWidth;
+  const CropRect.all(double value) : this.fromLTRB(value, value, value, value);
 
-  /// Rectangle height as a fraction of the preview height.
-  ///
-  /// For example, `1` makes the recognition area as tall as the preview.
-  final double scaleHeight;
+  const CropRect.symmetric({double horizontal = 0, double vertical = 0}) : this.fromLTRB(horizontal, vertical, horizontal, vertical);
 
-  /// Horizontal center offset normalized to half the preview width.
-  ///
-  /// `0` centers the rectangle. `1` moves its center to the right edge, and
-  /// `-1` moves its center to the left edge.
-  final double offsetX;
+  const CropRect.only({this.left = 0, this.top = 0, this.right = 0, this.bottom = 0});
 
-  /// Vertical center offset normalized to half the preview height.
-  ///
-  /// `0` centers the rectangle. `1` moves its center to the bottom edge, and
-  /// `-1` moves its center to the top edge.
-  final double offsetY;
+  const CropRect.fromLTRB(this.left, this.top, this.right, this.bottom);
 
-  /// Whether scales are positive and all coordinates are finite.
-  /// A valid rectangle may extend beyond the preview bounds.
+  /// Inset from the left edge as a fraction of the preview width.
+  final double left;
+
+  /// Inset from the top edge as a fraction of the preview height.
+  final double top;
+
+  /// Inset from the right edge as a fraction of the preview width.
+  final double right;
+
+  /// Inset from the bottom edge as a fraction of the preview height.
+  final double bottom;
+
+  /// Recognition width as a fraction of the preview width.
+  double get _width => 1 - (left + right);
+
+  /// Recognition height as a fraction of the preview height.
+  double get _height => 1 - (top + bottom);
+
+  /// Whether the insets leave a positive area with finite dimensions and center.
   bool get isValid =>
-      scaleWidth.isFinite && scaleWidth > 0 && scaleHeight.isFinite && scaleHeight > 0 && offsetX.isFinite && offsetY.isFinite;
+      _width.isFinite && _width > 0 && _height.isFinite && _height > 0 && (left - right).isFinite && (top - bottom).isFinite;
 
-  /// Converts this rectangle to its platform-channel representation.
-  Map<String, double> toJson() {
-    return {'scaleHeight': scaleHeight, 'scaleWidth': scaleWidth, 'offsetX': offsetX, 'offsetY': offsetY};
-  }
+  /// Converts edge insets to the size and center offsets used by the native scanner.
+  Map<String, double> toJson() => {'scaleWidth': _width, 'scaleHeight': _height, 'offsetX': left - right, 'offsetY': top - bottom};
 }

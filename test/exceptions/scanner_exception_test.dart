@@ -3,17 +3,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/mlkit_scanner.dart';
 
 void main() => group('$ScannerException', () {
-  final categories = <String, Type>{
+  const categories = <String, Type>{
     '1': CameraInitializationException,
     '2': CameraPermissionException,
     '3': CameraNotInitializedException,
     '4': FlashUnavailableException,
-    '10': FocusUnavailableException,
     '5': InvalidArgumentsException,
     '6': ZoomUnavailableException,
     '7': UnknownScannerException,
     '8': CameraSessionDisposedException,
     '9': CameraException,
+    '10': FocusUnavailableException,
     'future-native-code': UnknownScannerException,
     '': UnknownScannerException,
   };

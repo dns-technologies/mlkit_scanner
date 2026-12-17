@@ -83,16 +83,13 @@ void main() {
       });
     }
 
-    test('channel streams expose all view-tagged events before any capture', () async {
+    test('scan results retain their view IDs before any capture', () async {
       final scanViews = <int>[];
-      final torchViews = <int>[];
       expect(identical(MlKitChannel(), MlKitChannel()), isTrue);
       addTearDown(MlKitChannel().scanResults.listen((e) => scanViews.add(e.viewId)).cancel);
-      addTearDown(MlKitChannel().torchToggleStream.listen((e) => torchViews.add(e.viewId)).cancel);
       await h.event(1, 'first');
       await h.event(2, 'second');
       expect(scanViews, [1, 2]);
-      expect(torchViews, [1, 2]);
     });
 
     group('preview decoding', () {

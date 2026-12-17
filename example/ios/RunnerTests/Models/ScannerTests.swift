@@ -15,7 +15,7 @@ final class ScannerTests: XCTestCase {
         var previews: [CameraPreviewDescription?] = []
         var onPreviewChanged: ((CameraPreviewDescription?) -> Void)?
         var allocations = 0; var permissions: [(Bool) -> Void] = []
-        lazy var runtime = mlkit_scanner.Scanner(onScanResult: { [unowned self] viewId, _ in self.resultOwners.append(viewId) }, onTorchChanged: { _, _ in },
+        lazy var runtime = mlkit_scanner.Scanner(onScanResult: { [unowned self] viewId, _ in self.resultOwners.append(viewId) },
             onPreviewChanged: { [unowned self] in self.previews.append($0); self.onPreviewChanged?($0) },
             notificationCenter: notifications, cameraFactory: { [unowned self] in self.allocations += 1; return self.camera },
             analyzerFactory: { [unowned self] formats, delay, crop in
@@ -74,7 +74,10 @@ final class ScannerTests: XCTestCase {
             isInitialized = true
             completion(nil)
         }
-        func prepare(_ settings: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void) {
+        var currentZoomRatio: Double?
+        var targetFps: Int32?
+        var streamSize: CGSize?
+        func prepare(_ settings: ScannerConfiguration, geometry: CGSize, report: CameraSettingsReport, completion: @escaping (Error?) -> Void) {
             preparations += 1
             geometries.append(geometry)
             zooms.append(settings.zoomRatio); isTorchActive = settings.torchEnabled; completion(preparationError)
@@ -232,7 +235,6 @@ final class ScannerTests: XCTestCase {
         f.permissions.removeFirst()(true)
         f.runtime.releaseCapture()
         f.camera.isTorchActive = false
-        f.runtime.onTorchChanged(f.camera, enabled: false)
 
         f.runtime.captureCamera(viewId: 2, configuration: configuration, geometry: testViewport) { XCTAssertNil($0) }
         f.permissions.removeFirst()(true)

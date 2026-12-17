@@ -418,7 +418,18 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
         }
     }
 
-    func testZoomFailureStopsRemainingBatchControls() {
+    func testZoomFailureWithKnownValueStillAppliesTorch() {
+        let camera = PluginTestCamera()
+        let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
+        let id = capture(plugin, viewId: 42)
+        camera.currentZoomRatio = 1.5
+        camera.error = MlKitPluginError.invalidArguments
+        let changes = call(plugin, "updateCameraSettings", ["captureId": id, "zoomRatio": 2.0, "torchEnabled": true]) as? [String: Any]
+        XCTAssertEqual(changes?["zoomRatio"] as? Double, 1.5)
+        XCTAssertEqual(camera.torchEnabled, true)
+    }
+
+    func testUnknownZoomStateStopsRemainingBatchControls() {
         let camera = PluginTestCamera()
         let plugin = makePlugin(RecordingTextureRegistry(), camera: camera)
         let id = capture(plugin, viewId: 42)
@@ -452,7 +463,7 @@ final class SwiftMlkitScannerPluginTests: XCTestCase {
     private func makePlugin(_ registry: FlutterTextureRegistry, messenger: TestBinaryMessenger = TestBinaryMessenger(),
                             camera: PluginTestCamera = PluginTestCamera(), analyzer: PluginTestAnalyzer = PluginTestAnalyzer(),
                             onScanResult: @escaping (Int64, [ScannerBarcode]) -> Void = { _, _ in }) -> SwiftMlkitScannerPlugin {
-        let scanner = mlkit_scanner.Scanner(onScanResult: onScanResult, onTorchChanged: { _, _ in },
+        let scanner = mlkit_scanner.Scanner(onScanResult: onScanResult,
             onPreviewChanged: { _ in }, cameraFactory: { camera }, analyzerFactory: { formats, delay, crop in
                 analyzer.barcodeFormats = formats
                 analyzer.setDelay(delay: delay)
@@ -496,7 +507,10 @@ private final class PluginTestCamera: CameraPreviewing {
     weak var cameraPreviewDelegate: CameraPreviewDelegate?
 
     func initCamera(_ camera: CameraData, completion: @escaping (Error?) -> Void) { initializations += 1; isInitialized = true; completion(nil) }
-    func prepare(_ settings: ScannerConfiguration, geometry: CGSize, completion: @escaping (Error?) -> Void) { geometries.append(geometry); completion(nil) }
+    var currentZoomRatio: Double?
+    var targetFps: Int32?
+    var streamSize: CGSize?
+    func prepare(_ settings: ScannerConfiguration, geometry: CGSize, report: CameraSettingsReport, completion: @escaping (Error?) -> Void) { geometries.append(geometry); completion(nil) }
     func cancelPendingStart() {}
     func setFlash(_ enabled: Bool) throws { torchEnabled = enabled; isTorchActive = enabled }
     func resetFocus() {}

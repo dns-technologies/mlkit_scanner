@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mlkit_scanner/models/barcode.dart';
 import 'package:mlkit_scanner/models/camera.dart';
 import 'package:mlkit_scanner/models/camera_position.dart';
+import 'package:mlkit_scanner/models/camera_resolution.dart';
 import 'package:mlkit_scanner/models/crop_rect.dart';
 import 'package:mlkit_scanner/platform/ml_kit_channel.dart';
 import 'package:mlkit_scanner/platform/scanner_configuration.dart';
@@ -13,10 +14,22 @@ import 'package:mlkit_scanner/platform/scanner_runtime.dart';
 import 'package:mlkit_scanner/src/platform/scanner_controller.dart';
 
 /// Rear camera for tests that exercise the scanner controls.
-const testCamera = Camera(id: 'rear', position: CameraPosition.back, hasTorch: true, supportsPointFocus: true);
+const testCamera = Camera(id: 'rear', position: CameraPosition.back, hasTorch: true, supportsPointFocus: true, maxZoomRatio: 100);
 
 /// Initial settings for a scanner with an explicit camera.
-const testConfiguration = ScannerConfiguration(camera: testCamera);
+const testConfiguration = ScannerConfiguration(
+  camera: testCamera,
+  cameraPaused: false,
+  zoomRatio: 1.0,
+  torchEnabled: false,
+  cropRect: null,
+  scanEnabled: false,
+  barcodeFormats: {},
+  scanDelay: 0,
+  fps: 30,
+  resolution: CameraResolution.hd,
+  previewEnabled: true,
+);
 
 /// Shared platform-channel fixture for scanner tests.
 class RuntimeHarness {
@@ -83,11 +96,10 @@ class RuntimeHarness {
     return error;
   }
 
-  BarcodeScannerController controller({bool scanning = false, ValueChanged<Barcode>? onScan, ValueChanged<bool>? onTorchChanged}) {
+  BarcodeScannerController controller({bool scanning = false, ValueChanged<Barcode>? onScan}) {
     final controller = BarcodeScannerController(
       configuration: testConfiguration.copyWith(scanEnabled: scanning),
       onScan: (barcodes) => onScan?.call(barcodes.single),
-      onTorchChanged: onTorchChanged,
     );
     controllers.add(controller);
     controller.initialize(runtime: runtime);
@@ -109,7 +121,6 @@ class RuntimeHarness {
       captureId: captureId,
       subscriptionId: subscriptionId,
     );
-    await send(MethodCall('changeTorchStateMethod', {'viewId': viewId, 'captureId': captureId ?? leases[viewId], 'value': true}));
   }
 
   Future<void> frame(int viewId, List<Map<String, Object?>> barcodes, {String? captureId, String? subscriptionId}) async {

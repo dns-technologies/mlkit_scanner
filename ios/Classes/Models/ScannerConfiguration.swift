@@ -3,7 +3,7 @@ import Foundation
 /// Frame dimensions, rate and preview delivery for a camera stream.
 struct CameraStreamOptions: Equatable {
     /// Target dimensions in sensor pixels.
-    let resolution: CGSize
+    var resolution: CGSize
     /// Target camera frames per second.
     var fps: Int32
     /// Whether to forward camera frames to Flutter.
@@ -60,5 +60,79 @@ struct ScannerConfiguration: Equatable {
         if let zoomRatio = zoomRatio { self.zoomRatio = zoomRatio }
         if let torchEnabled = torchEnabled { self.torchEnabled = torchEnabled }
         if let cropRect = cropRect { self.cropRect = cropRect }
+    }
+
+    /// Replaces adjusted settings with their accepted values and preserves all other fields.
+    mutating func acknowledge(_ report: CameraSettingsReport) {
+        apply(zoomRatio: report.zoomRatio, torchEnabled: report.torchEnabled, fps: report.fps)
+        if let size = report.resolution { stream.resolution = size }
+    }
+}
+
+/// Adjustments and rejection details for a single settings request.
+/// A recoverable rejection leaves the remaining controls available.
+/// Operations throw if the session is lost or the accepted value is unknown.
+final class CameraSettingsReport {
+    /// Absolute zoom factor retained after a rejected change, or nil if no correction is needed.
+    private(set) var zoomRatio: Double?
+    /// Torch state retained after a rejected change, or nil if no correction is needed.
+    private(set) var torchEnabled: Bool?
+    /// Accepted target in frames per second when the requested rate was rejected or adjusted.
+    private(set) var fps: Int32?
+    /// Accepted frame dimensions in sensor pixels when the requested size was adjusted.
+    private(set) var resolution: CGSize?
+    /// Accepted values and optional device diagnostics for affected controls only.
+    private var changes: [String: Any] = [:]
+    /// Settings result for the platform channel, or nil when all controls matched the request.
+    var reply: [String: Any]? { changes.isEmpty ? nil : changes }
+
+    /// Requests an absolute zoom factor and records the current factor on rejection.
+    func zoom(_ requested: Double, camera: CameraPreviewing) throws {
+        do { try camera.setZoomRatio(requested) }
+        catch {
+            let kind = error as? MlKitPluginError
+            guard kind == .invalidArguments || kind == .deviceHasNotZoom || error is CameraError,
+                  let actual = camera.currentZoomRatio else { throw error }
+            zoomRatio = actual
+            changes["zoomRatio"] = actual
+            changes["zoomRatioMessage"] = error.localizedDescription
+        }
+    }
+
+    /// Requests a torch state and distinguishes an unavailable torch from other rejections.
+    func torch(_ requested: Bool, camera: CameraPreviewing) throws {
+        do { try camera.setFlash(requested) }
+        catch {
+            let unsupported = (error as? MlKitPluginError) == .deviceHasNotFlash
+            guard unsupported || error is CameraError else { throw error }
+            let actual = camera.isTorchActive
+            torchEnabled = actual
+            changes["torchEnabled"] = actual
+            changes["flashUnsupported"] = unsupported && requested && !actual
+            changes["torchEnabledMessage"] = error.localizedDescription
+        }
+    }
+
+    /// Requests the stream's target rate and records the retained rate on rejection.
+    func frameRate(_ stream: CameraStreamOptions, camera: CameraPreviewing) throws {
+        do { try camera.setFrameRate(stream) }
+        catch {
+            guard error is CameraError, let actual = camera.targetFps else { throw error }
+            fps = actual
+            changes["fps"] = actual
+            changes["fpsMessage"] = error.localizedDescription
+        }
+    }
+
+    /// Records any differences between the active and requested frame dimensions and target rates.
+    func recordStream(_ stream: CameraStreamOptions, camera: CameraPreviewing) {
+        if let size = camera.streamSize, size != stream.resolution {
+            resolution = size
+            changes["resolution"] = ["width": Int(size.width), "height": Int(size.height)]
+        }
+        if let actual = camera.targetFps, actual > 0, actual != stream.fps {
+            fps = actual
+            changes["fps"] = actual
+        }
     }
 }

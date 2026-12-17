@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
-
-import '../platform/scanner_preview.dart';
-import '../src/widgets/frozen_preview.dart';
+import 'package:mlkit_scanner/platform/scanner_preview.dart';
+import 'package:mlkit_scanner/src/widgets/frozen_preview.dart';
 
 /// Renders a camera texture with its display transforms and an optional retained frame.
 class CameraPreview extends StatelessWidget {

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import '../models/crop_rect.dart';
-import 'scanner_focus.dart';
-import 'scanner_mask.dart';
-import 'scanner_visor.dart';
+import 'package:mlkit_scanner/models/crop_rect.dart';
+import 'package:mlkit_scanner/widgets/scanner_focus.dart';
+import 'package:mlkit_scanner/widgets/scanner_mask.dart';
+import 'package:mlkit_scanner/widgets/scanner_visor.dart';
 
 /// Recognition-area overlay with focus gestures and customizable feedback.
 class ScannerOverlay extends StatefulWidget {
@@ -13,7 +13,6 @@ class ScannerOverlay extends StatefulWidget {
     this.maskBuilder = ScannerMask.new,
     this.visorBuilder = ScannerVisor.new,
     this.focusBuilder = ScannerFocus.new,
-    required this.focusEnabled,
     this.onFocus,
   });
 
@@ -32,8 +31,8 @@ class ScannerOverlay extends StatefulWidget {
   /// Focus indicators covering the entire preview.
   final Widget Function(ScannerFocusDetails details) focusBuilder;
 
-  /// Whether the active camera can display feedback for a focus request.
-  final bool focusEnabled;
+  /// Gestures and feedback are enabled together for cameras with point focus.
+  bool get focusEnabled => onFocus != null;
 
   /// Requests continuous focus on tap or locked focus on long press. Null disables gestures.
   final ValueChanged<bool>? onFocus;
@@ -61,20 +60,20 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
 
   /// Updates the focus indicator and requests the corresponding mode.
   void _focus(bool locked) {
-    if (widget.focusEnabled) {
-      setState(() {
-        _requestId++;
-        _focusLocked = locked;
-      });
-    }
-    widget.onFocus?.call(locked);
+    final onFocus = widget.onFocus;
+    if (onFocus == null) return;
+    setState(() {
+      _requestId++;
+      _focusLocked = locked;
+    });
+    onFocus(locked);
   }
 
   @override
   Widget build(BuildContext context) => GestureDetector(
     behavior: HitTestBehavior.opaque,
-    onTap: widget.onFocus == null ? null : () => _focus(false),
-    onLongPress: widget.onFocus == null ? null : () => _focus(true),
+    onTap: widget.focusEnabled ? () => _focus(false) : null,
+    onLongPress: widget.focusEnabled ? () => _focus(true) : null,
     child: LayoutBuilder(builder: _buildOverlay),
   );
 
@@ -82,19 +81,21 @@ class _ScannerOverlayState extends State<ScannerOverlay> {
   Widget _buildOverlay(BuildContext context, BoxConstraints constraints) {
     final size = constraints.biggest;
     final crop = widget.crop;
-    final center = Offset(size.width * (1 + crop.offsetX) / 2, size.height * (1 + crop.offsetY) / 2);
-    final area = Rect.fromCenter(
-      center: center,
-      width: size.width * crop.scaleWidth,
-      height: size.height * crop.scaleHeight,
-    ).intersect(Offset.zero & size);
+    final bounds = Rect.fromLTRB(
+      size.width * crop.left,
+      size.height * crop.top,
+      size.width - size.width * crop.right,
+      size.height - size.height * crop.bottom,
+    );
+    final area = bounds.intersect(Offset.zero & size);
     return IgnorePointer(
       child: Stack(
         fit: StackFit.expand,
         children: [
           widget.maskBuilder(area.isEmpty ? Rect.zero : area),
           if (!area.isEmpty) Positioned.fromRect(rect: area, child: widget.visorBuilder(widget.scanning)),
-          if (widget.focusEnabled) widget.focusBuilder(ScannerFocusDetails(center: center, locked: _focusLocked, requestId: _requestId)),
+          if (widget.focusEnabled)
+            widget.focusBuilder(ScannerFocusDetails(center: bounds.center, locked: _focusLocked, requestId: _requestId)),
         ],
       ),
     );

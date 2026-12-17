@@ -29,10 +29,6 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
             self.channel.invokeMethod("onScanResult", arguments: [
                 "viewId": viewId, "captureId": lease.id, "subscriptionId": subscriptionId,
                 "barcodes": barcodes.map { $0.toJson() }])
-        }, onTorchChanged: { [weak self] viewId, enabled in
-            guard let self = self, let lease = self.selected, lease.viewId == viewId else { return }
-            self.channel.invokeMethod("changeTorchStateMethod",
-                arguments: ["viewId": viewId, "captureId": lease.id, "value": enabled])
         }, onPreviewChanged: { [weak self] description in
             self?.publishPreview(description)
         }, cameraFactory: { [unowned self] in
@@ -134,7 +130,8 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
         case "setZoomRatio":
             try scanner.setZoomRatio(value: values.requireFiniteDouble("value"))
         case "updateCameraSettings":
-            try applyCameraSettings(values)
+            reply(try applyCameraSettings(values))
+            return
         case "toggleFlash":
             try scanner.setTorch(enabled: values.requireBoolean("value"))
         case "setScanDelay":
@@ -150,17 +147,15 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
         reply(nil)
     }
 
-    /// Applies a batch of camera controls. Invalid arguments leave all controls unchanged.
-    private func applyCameraSettings(_ values: [String: Any]) throws {
+    /// Applies a batch of camera controls and returns adjustments or nil for an exact match.
+    /// Invalid arguments leave all controls unchanged.
+    private func applyCameraSettings(_ values: [String: Any]) throws -> [String: Any]? {
         let fps = values.keys.contains("fps") ? try CameraStreamOptions.requireFrameRate(values) : nil
         let zoom = values.keys.contains("zoomRatio") ? try values.requireFiniteDouble("zoomRatio") : nil
         let torch = values.keys.contains("torchEnabled") ? try values.requireBoolean("torchEnabled") : nil
         let crop = values.keys.contains("cropRect") ? try CropRect(arguments: values.requireMap("cropRect")) : nil
 
-        if let fps = fps { try scanner.setFrameRate(fps) }
-        if let crop = crop { try scanner.setCropArea(cropRect: crop) }
-        if let zoom = zoom { try scanner.setZoomRatio(value: zoom) }
-        if let torch = torch { try scanner.setTorch(enabled: torch) }
+        return try scanner.applySettings(fps: fps, crop: crop, zoom: zoom, torch: torch)
     }
 
     /// Acquires camera ownership with a complete camera and recognition snapshot.
@@ -192,7 +187,7 @@ public final class SwiftMlkitScannerPlugin: NSObject, FlutterPlugin {
             do {
                 if let error = error { throw error }
                 try lease.finishCapture(scanner: self.scanner)
-                pending(nil)
+                pending(self.scanner.captureAdjustments)
             } catch { pending(FlutterError.scannerError(error)) }
         }
     }
